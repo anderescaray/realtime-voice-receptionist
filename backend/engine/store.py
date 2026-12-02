@@ -6,7 +6,7 @@ import json
 import re
 import secrets
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -354,6 +354,77 @@ def _patient_exists(conn: sqlite3.Connection, patient: NewPatient) -> bool:
     return row is not None
 
 
+def patient_exists(conn: sqlite3.Connection, patient: NewPatient) -> bool:
+    """True when an exact name + date-of-birth match already exists in `patients`."""
+    return _patient_exists(conn, patient)
+
+
+def get_patient(conn: sqlite3.Connection, patient_id: str) -> sqlite3.Row | None:
+    """Fetch a single patient row by id, or None."""
+    return conn.execute(
+        "SELECT * FROM patients WHERE patient_id = ?",
+        (patient_id,),
+    ).fetchone()
+
+
+def all_patients(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Return every patient's id, name parts and date of birth for lookup."""
+    return list(
+        conn.execute(
+            """
+            SELECT patient_id, first_name, last_name1, last_name2, dob
+            FROM patients
+            ORDER BY patient_id
+            """
+        ).fetchall()
+    )
+
+
+def booked_appointments(
+    conn: sqlite3.Connection,
+    patient_id: str,
+    *,
+    now: datetime,
+) -> list[sqlite3.Row]:
+    """Patient's booked appointments ending after `now`, earliest first, with practitioner name."""
+    _require_aware(now, "now")
+    return list(
+        conn.execute(
+            """
+            SELECT a.*, pr.name AS practitioner_name
+            FROM appointments a
+            JOIN practitioners pr ON pr.practitioner_id = a.practitioner_id
+            WHERE a.patient_id = ?
+              AND a.status = 'booked'
+              AND a.end_utc > ?
+            ORDER BY a.start_utc, a.appointment_id
+            """,
+            (patient_id, utc_text(now)),
+        ).fetchall()
+    )
+
+
+def get_appointment(conn: sqlite3.Connection, appointment_id: str) -> sqlite3.Row | None:
+    """Fetch one appointment row by id (with `practitioner_name`), or None."""
+    return conn.execute(
+        """
+        SELECT a.*, pr.name AS practitioner_name
+        FROM appointments a
+        LEFT JOIN practitioners pr ON pr.practitioner_id = a.practitioner_id
+        WHERE a.appointment_id = ?
+        """,
+        (appointment_id,),
+    ).fetchone()
+
+
+def practitioner_names(conn: sqlite3.Connection) -> dict[str, str]:
+    """Return a mapping of `practitioner_id` to display `name`."""
+    return {
+        str(row["practitioner_id"]): str(row["name"])
+        for row in conn.execute("SELECT practitioner_id, name FROM practitioners")
+    }
+
+
 def _register_details(patient_id: str, patient: NewPatient) -> str:
     payload = {
         "before": None,
@@ -698,8 +769,15 @@ def save(
     *,
     now: datetime,
     saved_utc: datetime,
+    recheck: Callable[[sqlite3.Connection], None] | None = None,
 ) -> SaveResult:
-    """Persist a staged change (register, book, register_book, move, or cancel)."""
+    """Persist a staged change (register, book, register_book, move, or cancel).
+
+    `recheck`, when given, runs inside the write transaction before a booking is
+    written, or before a move or cancel is applied (after the appointment is confirmed
+    unchanged). It may raise to refuse the save: the transaction rolls back and the
+    exception propagates as it is. A retry of an already saved change returns first.
+    """
     _require_aware(now, "now")
     _require_aware(saved_utc, "saved_utc")
     _validate_change(change)
@@ -713,6 +791,9 @@ def save(
         existing = _existing_result(conn, change)
         if existing is not None:
             return existing
+
+        if recheck is not None and change.kind in ("book", "register_book"):
+            recheck(conn)
 
         if change.kind in ("register", "register_book"):
             assert change.new_patient is not None
@@ -795,6 +876,8 @@ def save(
                 seen_end=move.seen_end,
             )
             assert row is not None
+            if recheck is not None:
+                recheck(conn)
             before = _appointment_dict_from_row(row)
             treatment_id = str(row["treatment_id"])
             same_day_urgent = _same_day_urgent(treatment_id, move.start, now)
@@ -852,6 +935,8 @@ def save(
                 seen_end=cancel.seen_end,
             )
             assert row is not None
+            if recheck is not None:
+                recheck(conn)
             before = _appointment_dict_from_row(row)
             conn.execute(
                 "UPDATE appointments SET status = 'cancelled' WHERE appointment_id = ?",

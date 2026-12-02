@@ -38,3 +38,9 @@ CLINIC_DB = Path(os.getenv("CLINIC_DB", str(ROOT / "data" / "clinic.db")))
 
 # Hard cap on a call's length, in seconds.
 MAX_CALL_SECS = int(os.getenv("MAX_CALL_SECS", "300"))
+
+# Booking, confirmation, and identification limits (contracts §7.6).
+BOOKING_HORIZON_DAYS = int(os.getenv("BOOKING_HORIZON_DAYS", "28"))
+URGENCY_MIN_LEAD_MINUTES = int(os.getenv("URGENCY_MIN_LEAD_MINUTES", "120"))
+CONFIRM_TRANSCRIPT_WAIT_SECS = float(os.getenv("CONFIRM_TRANSCRIPT_WAIT_SECS", "1.0"))
+FIND_PATIENT_MAX_DOB_FAILURES = int(os.getenv("FIND_PATIENT_MAX_DOB_FAILURES", "3"))
