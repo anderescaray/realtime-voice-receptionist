@@ -739,7 +739,7 @@ def test_unknown_practitioner(clinic: Clinic) -> None:
 
 def test_treatment_mismatch(november: sqlite3.Connection) -> None:
     with pytest.raises(SlotSearchError) as caught:
-        search_slots(november, now=NOW, treatment="extraction", practitioner_id="hyg_1")
+        search_slots(november, now=NOW, treatment="extraction", practitioner_id="d_torres")
     assert caught.value.code == "treatment_mismatch"
 
 
@@ -851,7 +851,7 @@ def test_check_slot_treatment_mismatch(november: sqlite3.Connection) -> None:
         check_slot(
             november,
             now=NOW,
-            practitioner_id="hyg_1",
+            practitioner_id="d_torres",
             treatment="extraction",
             start=local(TUESDAY, "10:00"),
         )
@@ -1395,9 +1395,9 @@ def test_a_full_window_search_is_quick(november: sqlite3.Connection) -> None:
 
 
 def test_searching_one_practitioner_ignores_the_others(november: sqlite3.Connection) -> None:
-    result = search_slots(november, now=NOW, treatment="checkup", practitioner_id="dent_3")
-    assert {slot.practitioner_id for slot in result.slots} == {"dent_3"}
-    assert all(entry.practitioner_id == "dent_3" for entry in result.blocked)
+    result = search_slots(november, now=NOW, treatment="checkup", practitioner_id="d_ferrer")
+    assert {slot.practitioner_id for slot in result.slots} == {"d_ferrer"}
+    assert all(entry.practitioner_id == "d_ferrer" for entry in result.blocked)
 
 
 def test_seed_still_builds_against_the_new_absence_columns(tmp_path: Path) -> None:
@@ -1473,11 +1473,11 @@ def test_the_engine_only_reads(tmp_path: Path, november_db: Path) -> None:
     before = path.read_bytes()
     conn = sqlite3.connect(path)
     try:
-        search_slots(conn, now=NOW, treatment="checkup", patient_id="p0001")
+        search_slots(conn, now=NOW, treatment="checkup", patient_id="p_0001")
         check_slot(
             conn,
             now=NOW,
-            practitioner_id="dent_1",
+            practitioner_id="d_iglesias",
             treatment="checkup",
             start=local(TUESDAY, "11:00"),
         )

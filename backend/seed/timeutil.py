@@ -27,6 +27,14 @@ def to_utc_text(dt_local: datetime) -> str:
     return dt_local.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def parse_utc_text(utc_text: str) -> datetime:
+    return datetime.strptime(utc_text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+
+def utc_text_to_local(utc_text: str) -> datetime:
+    return parse_utc_text(utc_text).astimezone(MADRID)
+
+
 def add_minutes_local(d: date, hhmm: str, minutes: int) -> datetime:
     start = local_datetime(d, hhmm)
     return start + timedelta(minutes=minutes)

@@ -6,6 +6,7 @@ import random
 from typing import Any
 
 from seed import phones
+from seed.studio import STUDIO_PATIENTS
 
 PATIENT_COUNT = 300
 
@@ -136,9 +137,9 @@ SURNAMES_FOREIGN = (
     "Walker",
 )
 
-FIXTURE_NAMESAKES = ("p0296", "p0297")
-FIXTURE_SAME_FIRST_SURNAME = ("p0298", "p0299")
-FIXTURE_ACCENTED = "p0300"
+FIXTURE_NAMESAKES = ("p_0296", "p_0297")
+FIXTURE_SAME_FIRST_SURNAME = ("p_0298", "p_0299")
+FIXTURE_ACCENTED = "p_0300"
 
 
 def _dob_from_rng(rng: random.Random) -> str:
@@ -166,9 +167,9 @@ def generate_patients(seed: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     rng = random.Random(seed)
     rows: list[dict[str, Any]] = []
 
-    # p0001..p0295
+    # p_0001..p_0295
     for i in range(1, 296):
-        pid = f"p{i:04d}"
+        pid = f"p_{i:04d}"
         is_foreign = i <= 24  # ~8% of 295 ≈ 24 fixed slots for determinism
         if is_foreign:
             first = rng.choice(GIVEN_NAMES_FOREIGN)
@@ -185,13 +186,21 @@ def generate_patients(seed: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
             else:
                 last2 = None
             lang = "en" if rng.random() < 0.05 else "es"
+        dob = _dob_from_rng(rng)
+        reserved = STUDIO_PATIENTS.get(pid)
+        if reserved is not None:
+            first = reserved["first_name"]
+            last1 = reserved["last_name1"]
+            last2 = reserved["last_name2"]
+            dob = reserved["dob"]
+            lang = reserved["language"]
         rows.append(
             {
                 "patient_id": pid,
                 "first_name": first,
                 "last_name1": last1,
                 "last_name2": last2,
-                "dob": _dob_from_rng(rng),
+                "dob": dob,
                 "phone": phones.patient_phone(i - 1),
                 "language": lang,
                 "created_by_call": None,

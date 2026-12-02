@@ -132,9 +132,9 @@ def test_validate_closure_day(tmp_path: Path) -> None:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                "a99999",
-                "p0001",
-                "dent_1",
+                "a_00099999",
+                "p_0001",
+                "d_iglesias",
                 "checkup",
                 "2026-11-09T09:00:00Z",
                 "2026-11-09T09:30:00Z",
@@ -155,7 +155,7 @@ def test_validate_non_fictional_phone(tmp_path: Path) -> None:
     build_db(db, parse_local_date(DEFAULT_ANCHOR), DEFAULT_SEED)
     conn = sqlite3.connect(db)
     try:
-        conn.execute("UPDATE patients SET phone = '+34600111222' WHERE patient_id = 'p0001'")
+        conn.execute("UPDATE patients SET phone = '+34600111222' WHERE patient_id = 'p_0001'")
         conn.commit()
     finally:
         conn.close()
@@ -190,18 +190,18 @@ def test_overlap_trigger_same_practitioner_different_patient_insert(tmp_path: Pa
     try:
         _insert_booked(
             conn,
-            "a99001",
-            patient_id="p0001",
-            practitioner_id="dent_1",
+            "a_00099001",
+            patient_id="p_0001",
+            practitioner_id="d_iglesias",
             start_utc=_ISOLATED_SUNDAY_START,
             end_utc=_ISOLATED_SUNDAY_END,
         )
         with pytest.raises(sqlite3.IntegrityError, match="overlap"):
             _insert_booked(
                 conn,
-                "a99002",
-                patient_id="p0002",
-                practitioner_id="dent_1",
+                "a_00099002",
+                patient_id="p_0002",
+                practitioner_id="d_iglesias",
                 start_utc=_ISOLATED_SUNDAY_TOUCH,
                 end_utc=_ISOLATED_SUNDAY_NEXT_END,
             )
@@ -216,18 +216,18 @@ def test_overlap_trigger_same_patient_different_practitioner_insert(tmp_path: Pa
     try:
         _insert_booked(
             conn,
-            "a99003",
-            patient_id="p0001",
-            practitioner_id="dent_1",
+            "a_00099003",
+            patient_id="p_0001",
+            practitioner_id="d_iglesias",
             start_utc=_ISOLATED_SUNDAY_START,
             end_utc=_ISOLATED_SUNDAY_END,
         )
         with pytest.raises(sqlite3.IntegrityError, match="overlap"):
             _insert_booked(
                 conn,
-                "a99004",
-                patient_id="p0001",
-                practitioner_id="dent_2",
+                "a_00099004",
+                patient_id="p_0001",
+                practitioner_id="d_moya",
                 start_utc=_ISOLATED_SUNDAY_TOUCH,
                 end_utc=_ISOLATED_SUNDAY_NEXT_END,
             )
@@ -242,17 +242,17 @@ def test_overlap_trigger_adjacent_insert_allowed(tmp_path: Path) -> None:
     try:
         _insert_booked(
             conn,
-            "a99005",
-            patient_id="p0001",
-            practitioner_id="dent_1",
+            "a_00099005",
+            patient_id="p_0001",
+            practitioner_id="d_iglesias",
             start_utc=_ISOLATED_SUNDAY_START,
             end_utc=_ISOLATED_SUNDAY_END,
         )
         _insert_booked(
             conn,
-            "a99006",
-            patient_id="p0002",
-            practitioner_id="dent_1",
+            "a_00099006",
+            patient_id="p_0002",
+            practitioner_id="d_iglesias",
             start_utc=_ISOLATED_SUNDAY_NEXT_START,
             end_utc=_ISOLATED_SUNDAY_NEXT_END,
         )
@@ -271,15 +271,15 @@ def test_overlap_trigger_cancelled_row_insert_allowed(tmp_path: Path) -> None:
             INSERT INTO appointments (
                 appointment_id, patient_id, practitioner_id, treatment_id,
                 start_utc, end_utc, status, same_day_urgent, created_by_call
-            ) VALUES ('a99007', 'p0003', 'dent_3', 'checkup', ?, ?, 'cancelled', 0, NULL)
+            ) VALUES ('a_00099007', 'p_0003', 'd_ferrer', 'checkup', ?, ?, 'cancelled', 0, NULL)
             """,
             (_ISOLATED_SUNDAY_START, _ISOLATED_SUNDAY_END),
         )
         _insert_booked(
             conn,
-            "a99008",
-            patient_id="p0001",
-            practitioner_id="dent_3",
+            "a_00099008",
+            patient_id="p_0001",
+            practitioner_id="d_ferrer",
             start_utc=_ISOLATED_SUNDAY_TOUCH,
             end_utc=_ISOLATED_SUNDAY_NEXT_END,
         )
@@ -295,9 +295,9 @@ def test_overlap_trigger_cancelled_to_booked_update(tmp_path: Path) -> None:
     try:
         _insert_booked(
             conn,
-            "a99009",
-            patient_id="p0001",
-            practitioner_id="dent_4",
+            "a_00099009",
+            patient_id="p_0001",
+            practitioner_id="d_pena",
             start_utc=_ISOLATED_SUNDAY_START,
             end_utc=_ISOLATED_SUNDAY_END,
         )
@@ -307,13 +307,13 @@ def test_overlap_trigger_cancelled_to_booked_update(tmp_path: Path) -> None:
             INSERT INTO appointments (
                 appointment_id, patient_id, practitioner_id, treatment_id,
                 start_utc, end_utc, status, same_day_urgent, created_by_call
-            ) VALUES ('a99010', 'p0002', 'dent_4', 'checkup', ?, ?, 'cancelled', 0, NULL)
+            ) VALUES ('a_00099010', 'p_0002', 'd_pena', 'checkup', ?, ?, 'cancelled', 0, NULL)
             """,
             (_ISOLATED_SUNDAY_TOUCH, _ISOLATED_SUNDAY_NEXT_END),
         )
         with pytest.raises(sqlite3.IntegrityError, match="overlap"):
             conn.execute(
-                "UPDATE appointments SET status = 'booked' WHERE appointment_id = 'a99010'"
+                "UPDATE appointments SET status = 'booked' WHERE appointment_id = 'a_00099010'"
             )
     finally:
         conn.close()
@@ -326,9 +326,9 @@ def test_overlap_trigger_same_practitioner_different_patient_update(tmp_path: Pa
     try:
         _insert_booked(
             conn,
-            "a99011",
-            patient_id="p0001",
-            practitioner_id="dent_1",
+            "a_00099011",
+            patient_id="p_0001",
+            practitioner_id="d_iglesias",
             start_utc=_ISOLATED_SUNDAY_START,
             end_utc=_ISOLATED_SUNDAY_END,
         )
@@ -337,7 +337,7 @@ def test_overlap_trigger_same_practitioner_different_patient_update(tmp_path: Pa
             INSERT INTO appointments (
                 appointment_id, patient_id, practitioner_id, treatment_id,
                 start_utc, end_utc, status, same_day_urgent, created_by_call
-            ) VALUES ('a99012', 'p0002', 'dent_2', 'checkup', ?, ?, 'booked', 0, NULL)
+            ) VALUES ('a_00099012', 'p_0002', 'd_moya', 'checkup', ?, ?, 'booked', 0, NULL)
             """,
             (
                 "2030-06-09T08:00:00Z",
@@ -347,8 +347,8 @@ def test_overlap_trigger_same_practitioner_different_patient_update(tmp_path: Pa
         conn.commit()
         with pytest.raises(sqlite3.IntegrityError, match="overlap"):
             conn.execute(
-                "UPDATE appointments SET practitioner_id = 'dent_1',"
-                " start_utc = ?, end_utc = ? WHERE appointment_id = 'a99012'",
+                "UPDATE appointments SET practitioner_id = 'd_iglesias',"
+                " start_utc = ?, end_utc = ? WHERE appointment_id = 'a_00099012'",
                 (_ISOLATED_SUNDAY_TOUCH, _ISOLATED_SUNDAY_NEXT_END),
             )
     finally:
@@ -362,9 +362,9 @@ def test_overlap_trigger_same_patient_different_practitioner_update(tmp_path: Pa
     try:
         _insert_booked(
             conn,
-            "a99013",
-            patient_id="p0001",
-            practitioner_id="dent_1",
+            "a_00099013",
+            patient_id="p_0001",
+            practitioner_id="d_iglesias",
             start_utc=_ISOLATED_SUNDAY_START,
             end_utc=_ISOLATED_SUNDAY_END,
         )
@@ -373,7 +373,7 @@ def test_overlap_trigger_same_patient_different_practitioner_update(tmp_path: Pa
             INSERT INTO appointments (
                 appointment_id, patient_id, practitioner_id, treatment_id,
                 start_utc, end_utc, status, same_day_urgent, created_by_call
-            ) VALUES ('a99014', 'p0002', 'dent_2', 'checkup', ?, ?, 'booked', 0, NULL)
+            ) VALUES ('a_00099014', 'p_0002', 'd_moya', 'checkup', ?, ?, 'booked', 0, NULL)
             """,
             (
                 "2030-06-09T09:00:00Z",
@@ -383,8 +383,8 @@ def test_overlap_trigger_same_patient_different_practitioner_update(tmp_path: Pa
         conn.commit()
         with pytest.raises(sqlite3.IntegrityError, match="overlap"):
             conn.execute(
-                "UPDATE appointments SET patient_id = 'p0001',"
-                " start_utc = ?, end_utc = ? WHERE appointment_id = 'a99014'",
+                "UPDATE appointments SET patient_id = 'p_0001',"
+                " start_utc = ?, end_utc = ? WHERE appointment_id = 'a_00099014'",
                 (_ISOLATED_SUNDAY_TOUCH, _ISOLATED_SUNDAY_NEXT_END),
             )
     finally:
@@ -468,7 +468,7 @@ def test_occupancy_falloff_and_week1_band(tmp_path: Path) -> None:
     db = tmp_path / "clinic.db"
     build_db(db, parse_local_date(DEFAULT_ANCHOR), DEFAULT_SEED)
     occ = occupancy(db)
-    dentists = ("dent_1", "dent_2", "dent_3", "dent_4")
+    dentists = ("d_iglesias", "d_moya", "d_ferrer", "d_pena")
     for pid in dentists:
         b = occ[pid]
         assert b["week1"] > b["week2"] > b["week4"]
@@ -484,7 +484,7 @@ def test_validate_malformed_utc(tmp_path: Path) -> None:
     try:
         conn.execute(
             "UPDATE appointments SET start_utc = ?, end_utc = ? WHERE appointment_id = ?",
-            ("2026-11-17T9:00:00Z", "2026-11-17T9:30:00Z", "a00001"),
+            ("2026-11-17T9:00:00Z", "2026-11-17T9:30:00Z", "a_00000001"),
         )
         conn.commit()
     finally:

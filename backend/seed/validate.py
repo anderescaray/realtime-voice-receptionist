@@ -1,4 +1,4 @@
-"""Validate seeded SQLite database (reads only the db file plus phones.is_fictional)."""
+"""Validate seeded SQLite database (reads only the db file plus phones and studio)."""
 
 from __future__ import annotations
 
@@ -6,11 +6,13 @@ import argparse
 import json
 import re
 import sqlite3
+import unicodedata
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from seed import phones
+from seed.studio import STUDIO_PATIENTS
 from seed.timeutil import (
     MADRID,
     parse_local_date,
@@ -42,6 +44,27 @@ CLOSED_TREATMENTS = frozenset(
 )
 
 UTC_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+PRACTITIONER_ID_PATTERN = re.compile(r"^d_[a-z0-9_-]+$")
+PATIENT_ID_PATTERN = re.compile(r"^p_\d{4}$")
+APPOINTMENT_ID_PATTERN = re.compile(r"^a_[0-9a-f]{8}$")
+
+
+def _norm_name(value: str | None) -> str:
+    if not value:
+        return ""
+    decomposed = unicodedata.normalize("NFD", value.strip().casefold())
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _patient_identity(
+    first_name: str, last_name1: str, last_name2: str | None, dob: str
+) -> tuple[str, str, str, str]:
+    return (
+        _norm_name(first_name),
+        _norm_name(last_name1),
+        _norm_name(last_name2),
+        dob.strip(),
+    )
 
 
 def _load_meta(conn: sqlite3.Connection) -> dict[str, str]:
@@ -203,8 +226,9 @@ def validate(db_path: str | Path) -> list[str]:
         if meta.get("seed_version") != "1":
             errors.append(f"unexpected seed_version: {meta.get('seed_version')!r}")
 
+        seed_anchor: date | None = None
         if "seed_anchor" in meta:
-            _, anchor_err = _parse_meta_date(meta, "seed_anchor")
+            seed_anchor, anchor_err = _parse_meta_date(meta, "seed_anchor")
             if anchor_err and anchor_err.startswith("meta seed_anchor unparsable"):
                 errors.append(anchor_err)
 
@@ -228,6 +252,9 @@ def validate(db_path: str | Path) -> list[str]:
         practitioners = conn.execute(
             "SELECT * FROM practitioners ORDER BY practitioner_id"
         ).fetchall()
+        for r in practitioners:
+            if not PRACTITIONER_ID_PATTERN.match(r["practitioner_id"]):
+                errors.append(f"practitioner {r['practitioner_id']!r}: invalid id format")
         dentists = [r for r in practitioners if r["role"] == "dentist"]
         hygienists = [r for r in practitioners if r["role"] == "hygienist"]
         if len(dentists) != 4:
@@ -275,8 +302,36 @@ def validate(db_path: str | Path) -> list[str]:
 
         patients = {r["patient_id"]: dict(r) for r in conn.execute("SELECT * FROM patients")}
         for row in patients.values():
+            if not PATIENT_ID_PATTERN.match(row["patient_id"]):
+                errors.append(f"patient {row['patient_id']!r}: invalid id format")
             if not phones.is_fictional(row["phone"]):
                 errors.append(f"patient {row['patient_id']}: non-fictional phone")
+
+        reserved_identities: dict[tuple[str, str, str, str], str] = {}
+        for r_id, spec in sorted(STUDIO_PATIENTS.items()):
+            reserved_identities[
+                _patient_identity(
+                    spec["first_name"], spec["last_name1"], spec["last_name2"], spec["dob"]
+                )
+            ] = r_id
+            prow = patients.get(r_id)
+            if prow is None:
+                errors.append(f"reserved patient {r_id}: missing")
+                continue
+            for field in ("first_name", "last_name1", "last_name2", "dob", "language"):
+                if prow[field] != spec[field]:
+                    errors.append(
+                        f"reserved patient {r_id}: {field} mismatch "
+                        f"(expected {spec[field]!r}, got {prow[field]!r})"
+                    )
+
+        for pid, prow in sorted(patients.items()):
+            ident = _patient_identity(
+                prow["first_name"], prow["last_name1"], prow["last_name2"], prow["dob"]
+            )
+            owner = reserved_identities.get(ident)
+            if owner is not None and pid != owner:
+                errors.append(f"patient {pid}: duplicates reserved patient {owner}")
 
         site_rows = conn.execute("SELECT site_id, phone, timezone FROM site").fetchall()
         if len(site_rows) != 1:
@@ -329,6 +384,9 @@ def validate(db_path: str | Path) -> list[str]:
 
         pr_booked: dict[str, list[tuple[str, str]]] = defaultdict(list)
         pt_booked: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        anchor_date = seed_anchor if seed_anchor is not None else diary_start
+        min_reserved_date = anchor_date + timedelta(days=7) if anchor_date is not None else None
+        reserved_booked_qualifying: set[str] = set()
 
         def overlaps(iv: list[tuple[str, str]], s: str, e: str) -> bool:
             return any(a < e and b > s for a, b in iv)
@@ -341,6 +399,8 @@ def validate(db_path: str | Path) -> list[str]:
             start_u = row["start_utc"]
             end_u = row["end_utc"]
 
+            if not APPOINTMENT_ID_PATTERN.match(aid):
+                errors.append(f"{aid}: invalid appointment id format")
             if not UTC_PATTERN.match(start_u) or not UTC_PATTERN.match(end_u):
                 errors.append(f"{aid}: malformed UTC timestamp")
             if not utc_range_ok(start_u, end_u):
@@ -397,6 +457,21 @@ def validate(db_path: str | Path) -> list[str]:
                     errors.append(f"{aid}: patient overlap")
                 pr_booked[pid].append((start_u, end_u))
                 pt_booked[pat].append((start_u, end_u))
+                if (
+                    min_reserved_date is not None
+                    and pat in STUDIO_PATIENTS
+                    and d >= min_reserved_date
+                    and (diary_end is None or loc_end.date() <= diary_end)
+                ):
+                    reserved_booked_qualifying.add(pat)
+
+        if min_reserved_date is not None:
+            for r_id in sorted(STUDIO_PATIENTS):
+                if r_id not in reserved_booked_qualifying:
+                    errors.append(
+                        f"reserved patient {r_id}: no booked appointment on or after "
+                        f"{min_reserved_date.isoformat()}"
+                    )
 
         if fixtures_ok:
             fb = fixtures.get("fully_booked", {})

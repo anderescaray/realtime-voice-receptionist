@@ -75,7 +75,7 @@ def _pending_book(
     operation_key: str,
     call_id: str,
     patient_id: str,
-    practitioner_id: str = "dent_1",
+    practitioner_id: str = "d_iglesias",
     treatment: str = "checkup",
     start: datetime,
     minutes: int = 30,
@@ -179,7 +179,7 @@ def test_two_callers_same_slot(db_path: Path) -> None:
             _pending_book(
                 operation_key="race-1:1",
                 call_id="race-1",
-                patient_id="p0001",
+                patient_id="p_0001",
                 start=slot,
             )
         ),
@@ -187,7 +187,7 @@ def test_two_callers_same_slot(db_path: Path) -> None:
             _pending_book(
                 operation_key="race-2:1",
                 call_id="race-2",
-                patient_id="p0002",
+                patient_id="p_0002",
                 start=slot,
             )
         ),
@@ -203,7 +203,7 @@ def test_two_callers_same_slot(db_path: Path) -> None:
 
     conn = open_db(db_path)
     try:
-        assert _count_booked_at(conn, "dent_1", slot, slot + timedelta(minutes=30)) == 1
+        assert _count_booked_at(conn, "d_iglesias", slot, slot + timedelta(minutes=30)) == 1
         keys = {o.result.operation_key for o in wins if o.result is not None}
         ch_rows = conn.execute(
             "SELECT operation_key FROM changes WHERE operation_key IN ('race-1:1', 'race-2:1')"
@@ -215,7 +215,7 @@ def test_two_callers_same_slot(db_path: Path) -> None:
 
 
 def test_eight_callers_twenty_rounds(db_path: Path) -> None:
-    patients = [f"p{i:04d}" for i in range(1, 9)]
+    patients = [f"p_{i:04d}" for i in range(1, 9)]
     successes = 0
     slot_base = _madrid(2027, 1, 11, 9, 0)
 
@@ -245,7 +245,7 @@ def test_eight_callers_twenty_rounds(db_path: Path) -> None:
     try:
         for rnd in range(20):
             slot = slot_base + timedelta(minutes=30 * rnd)
-            assert _count_booked_at(conn, "dent_1", slot, slot + timedelta(minutes=30)) == 1
+            assert _count_booked_at(conn, "d_iglesias", slot, slot + timedelta(minutes=30)) == 1
         assert successes == 20
     finally:
         conn.close()
@@ -258,7 +258,7 @@ def test_overlapping_slots_same_practitioner(db_path: Path) -> None:
             _pending_book(
                 operation_key="ov-1:1",
                 call_id="ov-1",
-                patient_id="p0003",
+                patient_id="p_0003",
                 start=day,
                 minutes=30,
             )
@@ -267,7 +267,7 @@ def test_overlapping_slots_same_practitioner(db_path: Path) -> None:
             _pending_book(
                 operation_key="ov-2:1",
                 call_id="ov-2",
-                patient_id="p0004",
+                patient_id="p_0004",
                 start=day + timedelta(minutes=15),
                 minutes=30,
             )
@@ -286,7 +286,7 @@ def test_same_operation_key_four_threads(db_path: Path) -> None:
     pending = _pending_book(
         operation_key="idem:1",
         call_id="idem",
-        patient_id="p0005",
+        patient_id="p_0005",
         start=_madrid(2027, 1, 13, 10, 0),
     )
     competitors = [Competitor(pending) for _ in range(4)]
@@ -328,15 +328,15 @@ def test_same_operation_key_four_threads(db_path: Path) -> None:
 def test_same_patient_two_practitioners(db_path: Path) -> None:
     slot = _madrid(2027, 1, 14, 11, 0)
     conn = open_db(db_path)
-    treatment_b = _treatment_for(conn, "dent_2")
+    treatment_b = _treatment_for(conn, "d_moya")
     conn.close()
     competitors = [
         Competitor(
             _pending_book(
                 operation_key="ppo-1:1",
                 call_id="ppo-1",
-                patient_id="p0006",
-                practitioner_id="dent_1",
+                patient_id="p_0006",
+                practitioner_id="d_iglesias",
                 start=slot,
             )
         ),
@@ -344,8 +344,8 @@ def test_same_patient_two_practitioners(db_path: Path) -> None:
             _pending_book(
                 operation_key="ppo-2:1",
                 call_id="ppo-2",
-                patient_id="p0006",
-                practitioner_id="dent_2",
+                patient_id="p_0006",
+                practitioner_id="d_moya",
                 treatment=treatment_b,
                 start=slot,
             )
@@ -362,14 +362,14 @@ def test_same_patient_two_practitioners(db_path: Path) -> None:
 
 def test_eight_non_overlapping_all_succeed(db_path: Path) -> None:
     slots: list[tuple[str, datetime]] = [
-        ("dent_1", _madrid(2027, 1, 15, 9, 0)),
-        ("dent_1", _madrid(2027, 1, 15, 10, 0)),
-        ("dent_2", _madrid(2027, 1, 15, 9, 0)),
-        ("dent_2", _madrid(2027, 1, 15, 10, 0)),
-        ("dent_3", _madrid(2027, 1, 15, 9, 0)),
-        ("dent_3", _madrid(2027, 1, 15, 10, 0)),
-        ("dent_1", _madrid(2027, 1, 15, 11, 0)),
-        ("dent_2", _madrid(2027, 1, 15, 11, 0)),
+        ("d_iglesias", _madrid(2027, 1, 15, 9, 0)),
+        ("d_iglesias", _madrid(2027, 1, 15, 10, 0)),
+        ("d_moya", _madrid(2027, 1, 15, 9, 0)),
+        ("d_moya", _madrid(2027, 1, 15, 10, 0)),
+        ("d_ferrer", _madrid(2027, 1, 15, 9, 0)),
+        ("d_ferrer", _madrid(2027, 1, 15, 10, 0)),
+        ("d_iglesias", _madrid(2027, 1, 15, 11, 0)),
+        ("d_moya", _madrid(2027, 1, 15, 11, 0)),
     ]
     conn = open_db(db_path)
     treatments = {pr: _treatment_for(conn, pr) for pr in {pr for pr, _ in slots}}
@@ -380,7 +380,7 @@ def test_eight_non_overlapping_all_succeed(db_path: Path) -> None:
             _pending_book(
                 operation_key=f"free-{i}:1",
                 call_id=f"free-{i}",
-                patient_id=f"p{i:04d}",
+                patient_id=f"p_{i:04d}",
                 practitioner_id=pr,
                 treatment=treatments[pr],
                 start=start,
@@ -429,7 +429,7 @@ def _pending_register_book(
 def test_register_book_races_plain_book(db_path: Path) -> None:
     slot = _madrid(2027, 1, 16, 10, 0)
     conn = open_db(db_path)
-    treatment = _treatment_for(conn, "dent_1")
+    treatment = _treatment_for(conn, "d_iglesias")
     conn.close()
     provisional = "p_race_new"
     competitors = [
@@ -438,7 +438,7 @@ def test_register_book_races_plain_book(db_path: Path) -> None:
                 call_id="race-reg",
                 phone="+441111111101",
                 patient_id=provisional,
-                practitioner_id="dent_1",
+                practitioner_id="d_iglesias",
                 treatment=treatment,
                 start=slot,
             )
@@ -447,7 +447,7 @@ def test_register_book_races_plain_book(db_path: Path) -> None:
             _pending_book(
                 operation_key="race-book:1",
                 call_id="race-book",
-                patient_id="p0007",
+                patient_id="p_0007",
                 start=slot,
             )
         ),
@@ -479,7 +479,7 @@ def test_register_book_races_plain_book(db_path: Path) -> None:
             assert winner.result.kind == "register_book"
             assert reg_changes == 2
             assert reg_patient == 1
-        assert _count_booked_at(conn, "dent_1", slot, slot + timedelta(minutes=30)) == 1
+        assert _count_booked_at(conn, "d_iglesias", slot, slot + timedelta(minutes=30)) == 1
     finally:
         conn.close()
 
@@ -518,7 +518,7 @@ def _move_to_slot(
 
 
 def test_move_races_book_into_target_slot(db_path: Path) -> None:
-    appointment_id = "a00369"
+    appointment_id = "a_00000369"
     target = _madrid(2027, 1, 17, 10, 0)
     conn = open_db(db_path)
     before = conn.execute(
@@ -537,7 +537,7 @@ def test_move_races_book_into_target_slot(db_path: Path) -> None:
             _pending_book(
                 operation_key="bk:1",
                 call_id="bk",
-                patient_id="p0008",
+                patient_id="p_0008",
                 practitioner_id=str(before["practitioner_id"]),
                 treatment=treatment,
                 start=target,
@@ -580,7 +580,7 @@ def test_move_races_book_into_target_slot(db_path: Path) -> None:
 
 
 def test_cancel_races_move_same_appointment(db_path: Path) -> None:
-    appointment_id = "a00372"
+    appointment_id = "a_00000372"
     target = _madrid(2027, 1, 18, 9, 30)
     conn = open_db(db_path)
     row = conn.execute(
@@ -640,7 +640,7 @@ def test_busy_writer_short_timeout_then_default(db_path: Path) -> None:
     pending = _pending_book(
         operation_key="busy:1",
         call_id="busy",
-        patient_id="p0009",
+        patient_id="p_0009",
         start=slot,
     )
 
@@ -690,7 +690,7 @@ def test_busy_writer_short_timeout_then_default(db_path: Path) -> None:
     pending2 = _pending_book(
         operation_key="busy:2",
         call_id="busy",
-        patient_id="p0010",
+        patient_id="p_0010",
         start=_madrid(2027, 1, 19, 11, 0),
     )
 
@@ -729,13 +729,13 @@ def test_busy_writer_short_timeout_then_default(db_path: Path) -> None:
 def test_same_register_book_key_from_four_threads(db_path: Path) -> None:
     slot = _madrid(2027, 1, 18, 10, 0)
     conn = open_db(db_path)
-    treatment = _treatment_for(conn, "dent_1")
+    treatment = _treatment_for(conn, "d_iglesias")
     conn.close()
     pending = _pending_register_book(
         call_id="retry-reg",
         phone="+441111111109",
         patient_id="p_new1",
-        practitioner_id="dent_1",
+        practitioner_id="d_iglesias",
         treatment=treatment,
         start=slot,
     )

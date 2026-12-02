@@ -151,7 +151,7 @@ def test_purge_call_scenario(tmp_path: Path) -> None:
     reg_book = staging_a.stage_booking(
         Booking(
             patient_id="p_new1",
-            practitioner_id="dent_1",
+            practitioner_id="d_iglesias",
             treatment="checkup",
             start=_madrid(2027, 1, 20, 10, 0),
             end=_madrid(2027, 1, 20, 10, 30),
@@ -166,8 +166,8 @@ def test_purge_call_scenario(tmp_path: Path) -> None:
             call_id="A",
             kind="book",
             booking=Booking(
-                patient_id="p0003",
-                practitioner_id="dent_2",
+                patient_id="p_0003",
+                practitioner_id="d_moya",
                 treatment="checkup",
                 start=_madrid(2027, 1, 21, 11, 0),
                 end=_madrid(2027, 1, 21, 11, 30),
@@ -227,8 +227,8 @@ def test_purge_call_scenario(tmp_path: Path) -> None:
             call_id="B",
             kind="book",
             booking=Booking(
-                patient_id="p0004",
-                practitioner_id="dent_3",
+                patient_id="p_0004",
+                practitioner_id="d_ferrer",
                 treatment="filling",
                 start=_madrid(2027, 1, 22, 9, 0),
                 end=_madrid(2027, 1, 22, 9, 45),
@@ -338,7 +338,7 @@ def test_purge_removes_later_booking_for_registered_patient(tmp_path: Path) -> N
             kind="book",
             booking=Booking(
                 patient_id=patient_id,
-                practitioner_id="dent_1",
+                practitioner_id="d_iglesias",
                 treatment="checkup",
                 start=_madrid(2027, 2, 5, 10, 0),
                 end=_madrid(2027, 2, 5, 10, 30),
