@@ -449,6 +449,8 @@ def test_a_denial_does_not_cross_a_comma() -> None:
         "the bleeding never stopped",
         "the bleeding still hasn't stopped",
         "the bleeding has not slowed down",
+        "me sangra la encía y todavía no se ha cortado nada",
+        "me sangra y aún no corta nada",
     ],
 )
 def test_bleeding_has_not_stopped_recall(text: str) -> None:
@@ -488,7 +490,6 @@ def test_bleeding_has_not_stopped_variants(text: str) -> None:
         "me sangran un poco las encias y no se para cuando teneis hueco",
         "me sangra un poco la encia. no se, para el jueves",
         "me sangra la encia. no, corto la llamada",
-        "me sangra un poco, el dentista no me ha cortado nada",
         "no me ha dejado dormir el sangrado",
         "ya se le ha parado el sangrado",
         "se ha cortado el sangrado con la gasa",

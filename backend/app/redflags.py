@@ -514,7 +514,8 @@ HEAVY_ES = Phrases(
         # Bare "no para" and "no se para" can be the preposition "para" ("no, para el
         # jueves"; "no sé, para el jueves" normalises to "no se para"), so keep the
         # lookahead there; "cortar" forms also carry an unrelated-object lookahead
-        # ("no, corto la llamada"; "el dentista no me ha cortado nada").
+        # ("no, corto la llamada"), but not "nada": "todavia no se ha cortado nada"
+        # means the bleeding has not stopped at all.
         r"\b(no|nunca|tampoco|jamas) (se )?para\b"
         r"(?! (manana|hoy|el|la|las|los|que|mi|ti|una|un|ir|cuando|nada)\b)",
         r"\b(no|nunca|tampoco|jamas) (se )?(me |le |te |nos |les ){1,2}para\b",
@@ -524,7 +525,7 @@ HEAVY_ES = Phrases(
         r"(ha|han|habia|habian) (parado|detenido|frenado|cesado)\b",
         r"\b(no|nunca|tampoco|jamas) (se )?(me |le |te |nos |les ){0,2}"
         r"(corta|cortaba|corto|(ha|han|habia|habian) cortado)\b"
-        r"(?! (la llamada|la linea|el telefono|la comunicacion|nada|el pelo|las unas|el pan)\b)",
+        r"(?! (la llamada|la linea|el telefono|la comunicacion|el pelo|las unas|el pan)\b)",
         r"no (consigo|puedo|logro|podemos) (parar\w*|cortar\w*|detener\w*|que pare|que se corte)",
         r"no hay (manera|forma|modo) de (que (pare|se pare|se corte)|parar\w*|cortar\w*)",
         r"imposible (parar\w*|cortar\w*|detener\w*|que pare|que se corte)",

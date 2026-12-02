@@ -90,7 +90,8 @@ replies fire, and a few phrasings still slip through:
   caerse"; "dolor constante" in one turn and light gum bleeding in a later one; a
   blow mentioned early in the call combining with a later toothache even after the
   caller denies hitting the mouth; a "no" right before a stopped-bleeding answer
-  ("No, se ha parado.") when bleeding was mentioned.
+  ("No, se ha parado.") when bleeding was mentioned; "no me ha cortado nada" about
+  anything else ("el dentista no me ha cortado nada") when bleeding was mentioned.
 
 **These lists are a demo default written without clinical review.** A licensed dentist
 must validate the red-flag list (triage fields, phrase lists and the `emergency` text)

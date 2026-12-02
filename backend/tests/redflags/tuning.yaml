@@ -1253,8 +1253,12 @@ items:
     expect: []
   - id: es-155
     lang: es
-    turns: ["me sangra un poco, el dentista no me ha cortado nada"]
-    expect: []
+    turns: ["hola me sangra la encia y todavia no se ha cortado nada"]
+    expect: [red_flag_bleeding]
+  - id: es-156
+    lang: es
+    turns: ["es por mi madre, le sangra la boca y aun no corta nada"]
+    expect: [red_flag_bleeding]
   - id: en-136
     lang: en
     turns: ["um hi i had a tooth out earlier and the bleeding hasn't let up"]
