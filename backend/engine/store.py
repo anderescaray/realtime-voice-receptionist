@@ -6,7 +6,7 @@ import json
 import re
 import secrets
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -769,8 +769,15 @@ def save(
     *,
     now: datetime,
     saved_utc: datetime,
+    recheck: Callable[[sqlite3.Connection], None] | None = None,
 ) -> SaveResult:
-    """Persist a staged change (register, book, register_book, move, or cancel)."""
+    """Persist a staged change (register, book, register_book, move, or cancel).
+
+    `recheck`, when given, runs inside the write transaction before a booking is
+    written, or before a move or cancel is applied (after the appointment is confirmed
+    unchanged). It may raise to refuse the save: the transaction rolls back and the
+    exception propagates as it is. A retry of an already saved change returns first.
+    """
     _require_aware(now, "now")
     _require_aware(saved_utc, "saved_utc")
     _validate_change(change)
@@ -784,6 +791,9 @@ def save(
         existing = _existing_result(conn, change)
         if existing is not None:
             return existing
+
+        if recheck is not None and change.kind in ("book", "register_book"):
+            recheck(conn)
 
         if change.kind in ("register", "register_book"):
             assert change.new_patient is not None
@@ -866,6 +876,8 @@ def save(
                 seen_end=move.seen_end,
             )
             assert row is not None
+            if recheck is not None:
+                recheck(conn)
             before = _appointment_dict_from_row(row)
             treatment_id = str(row["treatment_id"])
             same_day_urgent = _same_day_urgent(treatment_id, move.start, now)
@@ -923,6 +935,8 @@ def save(
                 seen_end=cancel.seen_end,
             )
             assert row is not None
+            if recheck is not None:
+                recheck(conn)
             before = _appointment_dict_from_row(row)
             conn.execute(
                 "UPDATE appointments SET status = 'cancelled' WHERE appointment_id = ?",

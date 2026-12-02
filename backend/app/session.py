@@ -13,7 +13,7 @@ import secrets
 import sqlite3
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -24,7 +24,7 @@ from app import config
 from app.negatives import find_negative
 from app.readback import check_readback
 from app.spoken import iso, spoken_datetime
-from engine.slots import MADRID, Slot
+from engine.slots import MADRID, Slot, SlotSearchError, check_slot
 from engine.store import (
     Booking,
     Cancel,
@@ -98,6 +98,42 @@ _RACE_MESSAGES: dict[str, str] = {
         "staged change was discarded."
     ),
 }
+
+# Refusals from the slot re-check inside the save transaction (§5.3 "Re-check on save").
+# The slot was fine when staged; the call clock or the diary has moved since.
+_RECHECK_MESSAGES: dict[str, str] = {
+    "slot_taken": (
+        "That slot can no longer be booked (it was taken, has passed, or the practitioner "
+        "is no longer available then), so the staged change was discarded. "
+        "Search availability again and offer another time."
+    ),
+    "patient_overlap": _RACE_MESSAGES["patient_overlap"],
+    "same_day": (
+        "That slot is now today, and only urgency appointments can be booked for today, "
+        "so the staged change was discarded. Search availability again."
+    ),
+    "too_soon": (
+        "That urgency slot now starts too soon to be booked, so the staged change was "
+        "discarded. Search again, or take an urgent callback message."
+    ),
+    "treatment_mismatch": (
+        "That practitioner no longer offers this treatment, so the staged change was "
+        "discarded. Search availability again."
+    ),
+    "appointment_started": (
+        "That appointment has started or passed while the call went on, so it can no "
+        "longer be changed and the staged change was discarded."
+    ),
+}
+
+
+class _SlotRecheckFailed(Exception):
+    """Raised inside the save transaction when the staged slot is no longer bookable."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
 
 _STORE_UNAVAILABLE_MESSAGE = (
     "The clinic diary could not be written right now. The change is still staged; "
@@ -567,6 +603,102 @@ class CallSession:
             return nullcontext()
         return self.control.busy(reason)
 
+    def _slot_recheck(self, pending: PendingChange) -> Callable[[sqlite3.Connection], None] | None:
+        """The re-check `save` runs inside its write transaction (§5.3 "Re-check on save").
+
+        It reads the call clock once the write lock is held, not when the change was
+        staged: a new slot that has passed, become same-day, or fallen inside the urgency
+        lead time is refused, as is one that hours, absences, closures, other bookings or
+        the patient's diary no longer allow; a moved or cancelled appointment that has
+        started meanwhile is refused with `appointment_started`.
+        """
+        horizon_days = self.settings.horizon_days
+        lead_minutes = self.settings.urgency_lead_minutes
+
+        def check_new_slot(
+            conn: sqlite3.Connection,
+            now: datetime,
+            *,
+            practitioner_id: str,
+            treatment: str,
+            start: datetime,
+            patient_id: str | None,
+            exclude_appointment_id: str | None,
+        ) -> None:
+            try:
+                code = check_slot(
+                    conn,
+                    now=now,
+                    practitioner_id=practitioner_id,
+                    treatment=treatment,
+                    start=start,
+                    patient_id=patient_id,
+                    exclude_appointment_id=exclude_appointment_id,
+                    horizon_days=horizon_days,
+                    urgency_lead_minutes=lead_minutes,
+                )
+            except SlotSearchError:
+                # The treatment itself is gone from the catalogue: the slot is not bookable.
+                code = "slot_taken"
+            if code is not None:
+                raise _SlotRecheckFailed(code if code in _RECHECK_MESSAGES else "slot_taken")
+
+        def check_not_started(seen_start: datetime, now: datetime) -> None:
+            if seen_start.astimezone(UTC) <= now:
+                raise _SlotRecheckFailed("appointment_started")
+
+        booking = pending.booking
+        if booking is not None:
+            patient_id = None if pending.kind == "register_book" else booking.patient_id
+
+            def recheck_booking(conn: sqlite3.Connection) -> None:
+                check_new_slot(
+                    conn,
+                    self.current_utc(),
+                    practitioner_id=booking.practitioner_id,
+                    treatment=booking.treatment,
+                    start=booking.start,
+                    patient_id=patient_id,
+                    exclude_appointment_id=None,
+                )
+
+            return recheck_booking
+
+        move = pending.move
+        if move is not None:
+
+            def recheck_move(conn: sqlite3.Connection) -> None:
+                # `save` calls this only after confirming the appointment is unchanged.
+                now = self.current_utc()
+                check_not_started(move.seen_start, now)
+                row = conn.execute(
+                    "SELECT treatment_id FROM appointments WHERE appointment_id = ?",
+                    (move.appointment_id,),
+                ).fetchone()
+                if row is None:
+                    raise _SlotRecheckFailed("slot_taken")
+                check_new_slot(
+                    conn,
+                    now,
+                    practitioner_id=move.practitioner_id,
+                    treatment=str(row[0]),
+                    start=move.start,
+                    patient_id=move.patient_id,
+                    exclude_appointment_id=move.appointment_id,
+                )
+
+            return recheck_move
+
+        cancel = pending.cancel
+        if cancel is not None:
+
+            def recheck_cancel(conn: sqlite3.Connection) -> None:
+                check_not_started(cancel.seen_start, self.current_utc())
+
+            return recheck_cancel
+
+        return None
+
     async def confirm(self) -> dict[str, Any]:
         """Validate caller reply, check negatives, persist the pending change, and check read-back.
 
@@ -653,7 +785,22 @@ class CallSession:
             text for _, text in self._agent_turns[self._staged_agent_turn_index :]
         ]
         try:
-            result = save(self.db, pending, now=self.now, saved_utc=self.current_utc())
+            result = save(
+                self.db,
+                pending,
+                # One clock for the whole save: the same-day urgency flag is judged by
+                # the call clock at confirmation, as the re-check is.
+                now=self.current_utc(),
+                saved_utc=self.current_utc(),
+                recheck=self._slot_recheck(pending),
+            )
+        except _SlotRecheckFailed as exc:
+            self.discard(by="race")
+            return {
+                "ok": False,
+                "error": exc.code,
+                "message": _RECHECK_MESSAGES[exc.code],
+            }
         except StoreError as exc:
             if exc.code in _RACE_MESSAGES:
                 self.discard(by="race")
