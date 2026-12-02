@@ -86,6 +86,41 @@ def test_brain_prompt_holds_the_rules_that_matter(catalogue: clinic.Catalogue) -
     assert "at least two hours from now" in text
 
 
+def test_brain_prompt_states_message_taken_precedence(catalogue: clinic.Catalogue) -> None:
+    """The no-action rule puts message_taken after take_message, below emergency_referred (§5.7)."""
+    brain = prompt.brain_prompt(NOW, "en", catalogue)
+    section = brain.split("# 3. HOW A CALL GOES", 1)[1].split("# 4. RULES YOU NEVER BREAK", 1)[0]
+    rules = [
+        rule.strip()
+        for rule in re.split(r"(?m)(?=^\d+\.\s+)", section)
+        if "`take_message`" in rule and "`message_taken`" in rule
+    ]
+    assert len(rules) == 1
+    rule = rules[0]
+    text = " ".join(rule.split())
+    assert "`record_no_action`" in text
+    assert "never `technical_failure`" in text
+    assert "urgent" in text
+    # Emergency referral takes precedence over message_taken.
+    emergency_pos = text.index("use `emergency_referred`")
+    message_pos = text.index("use `message_taken`")
+    assert emergency_pos < message_pos
+    assert "otherwise" in text[emergency_pos:message_pos].lower()
+    assert "`take_message`" in text[emergency_pos:message_pos]
+    # Every lower §5.7 reason that message_taken beats is named in the same rule.
+    beaten = text[message_pos:].lower()
+    for phrase in (
+        "not identified",
+        "out of scope",
+        "information",
+        "no suitable slot",
+        "declined",
+        "hung up",
+    ):
+        assert phrase in beaten
+    assert rule in prompt.cascade_prompt(NOW, "es", catalogue)
+
+
 def test_brain_prompt_has_no_caller_id_and_no_patient_phone(
     db_path: Path, catalogue: clinic.Catalogue
 ) -> None:

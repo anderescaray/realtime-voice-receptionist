@@ -398,3 +398,106 @@ def test_round_three_trauma_recall(text: str) -> None:
 
 def test_a_denial_does_not_cross_a_comma() -> None:
     assert redflags.match("No, fever of 39 and my cheek is swollen") == ["red_flag_swelling_fever"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Spanish: perfect tense and preterites after a negation
+        "no se le ha parado el sangrado",
+        "no se ha parado el sangrado",
+        "el sangrado no se ha parado",
+        "no se me ha parado el sangrado",
+        "no le ha parado el sangrado",
+        "no ha parado el sangrado",
+        "la sangre no se ha parado",
+        "todavía no se le ha parado la sangre",
+        "no se le ha cortado el sangrado",
+        "no se le ha cortado la sangre",
+        "no se ha detenido el sangrado",
+        "no se le detuvo el sangrado",
+        "no se me frenó la sangre",
+        # Spanish: optional gap between participle and "de" / "del todo"
+        "todavía no ha dejado del todo de sangrar",
+        "no ha dejado del todo de sangrar",
+        "no se le ha parado del todo la sangre",
+        "aun no ha dejado todavia de sangrar",
+        "no ha parado del todo de sangrar",
+        # Spanish: stacked clitics and "se para la sangre"
+        "no se me le para la sangre",
+        "a la nena no se me le paraba la sangre",
+        "no se me le corta el sangrado",
+        "no se me le ha parado la sangre",
+        "no se me para la sangre",
+        "no se para la sangre",
+        # English: hasn't let up and isn't/wasn't stopped
+        "the bleeding hasn't let up",
+        "the bleeding isn't stopped yet",
+        "it isnt stopped, the bleeding",
+        "the bleeding wasn't stopped",
+        # Existing forms that must keep firing
+        "no se le paró el sangrado",
+        "el sangrado no para",
+        "no se le paraba el sangrado",
+        "el sangrado no se paró",
+        "no ha dejado de sangrar",
+        "the bleeding hasn't stopped",
+        "the bleeding has not stopped",
+        "it hasn't stopped bleeding",
+        "the bleeding didn't stop",
+        "the bleeding won't stop",
+        "the bleeding never stopped",
+        "the bleeding still hasn't stopped",
+        "the bleeding has not slowed down",
+        "me sangra la encía y todavía no se ha cortado nada",
+        "me sangra y aún no corta nada",
+    ],
+)
+def test_bleeding_has_not_stopped_recall(text: str) -> None:
+    assert "red_flag_bleeding" in redflags.match(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "no se le había parado el sangrado",
+        "no se le habia parado el sangrado",
+        "no habían parado de sangrar las encías",
+        "no se te ha parado la sangre",
+        "no se nos ha cortado el sangrado",
+        "no se les ha detenido el sangrado",
+        "la hemorragia no cesó",
+        "no ha cesado el sangrado",
+        "the bleeding has not let up",
+        "the bleeding hasn't yet let up",
+        "the bleeding won't let up",
+        "the bleeding isn't letting up",
+        "the bleeding isn't clotted yet",
+        "the bleeding wasn't slowed down",
+        "the bleeding still hasn't let up",
+    ],
+)
+def test_bleeding_has_not_stopped_variants(text: str) -> None:
+    assert "red_flag_bleeding" in redflags.match(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "bueno, se ha parado el sangrado",
+        "me sangro la encia pero bueno se le ha cortado ya",
+        "bueno, se paró la sangre enseguida",
+        "me sangran un poco las encias y no se para cuando teneis hueco",
+        "me sangra un poco la encia. no se, para el jueves",
+        "me sangra la encia. no, corto la llamada",
+        "no me ha dejado dormir el sangrado",
+        "ya se le ha parado el sangrado",
+        "se ha cortado el sangrado con la gasa",
+        "el sangrado se detuvo enseguida",
+        "la sangre ya se ha frenado",
+        "the bleeding has let up now",
+        "the bleeding let up after a few minutes",
+    ],
+)
+def test_bleeding_stop_word_boundaries_and_near_misses(text: str) -> None:
+    assert redflags.match(text) == []

@@ -1125,3 +1125,169 @@ items:
     lang: en
     turns: ["the socket bled a tiny bit after lunch but it has already stopped bleeding now"]
     expect: []
+
+  # --- Bleeding perfect-tense / preterite / "let up" additions --------------
+  - id: es-124
+    lang: es
+    turns: ["hola buenas a mi padre le quitaron una muela y no se le ha parado el sangrado"]
+    expect: [red_flag_bleeding]
+  - id: es-125
+    lang: es
+    turns: ["eh mire que me sacaron un diente y no se ha parado el sangrado"]
+    expect: [red_flag_bleeding]
+  - id: es-126
+    lang: es
+    turns: ["el sangrado no se ha parado y ya no se que hacer"]
+    expect: [red_flag_bleeding]
+  - id: es-127
+    lang: es
+    turns: ["perdone que llame otra vez pero no se me ha parado el sangrado"]
+    expect: [red_flag_bleeding]
+  - id: es-128
+    lang: es
+    turns: ["llamo por mi madre que le hicieron una extraccion y no le ha parado el sangrado"]
+    expect: [red_flag_bleeding]
+  - id: es-129
+    lang: es
+    turns: ["oiga me duele la herida de la muela y no ha parado el sangrado"]
+    expect: [red_flag_bleeding]
+  - id: es-130
+    lang: es
+    turns: ["la sangre no se ha parado y me preocupa un poco"]
+    expect: [red_flag_bleeding]
+  - id: es-131
+    lang: es
+    turns: ["a mi hijo todavia no se le ha parado la sangre de la encia"]
+    expect: [red_flag_bleeding]
+  - id: es-132
+    lang: es
+    turns: ["buenas tardes es que a mi mujer no se le ha cortado el sangrado"]
+    expect: [red_flag_bleeding]
+  - id: es-133
+    lang: es
+    turns: ["mire me quitaron la muela del juicio y no se ha detenido el sangrado"]
+    expect: [red_flag_bleeding]
+  - id: es-134
+    lang: es
+    turns: ["a mi abuelo no se le detuvo el sangrado despues de la limpieza"]
+    expect: [red_flag_bleeding]
+  - id: es-135
+    lang: es
+    turns: ["ay perdone es que no se me freno la sangre del hueco de la muela"]
+    expect: [red_flag_bleeding]
+  - id: es-136
+    lang: es
+    turns: ["hola ya se le ha parado el sangrado a mi hijo solo queria pedir una revision"]
+    expect: []
+  - id: es-137
+    lang: es
+    turns: ["se ha cortado el sangrado con la gasa pero queria saber si hace falta volver"]
+    expect: []
+  - id: es-138
+    lang: es
+    turns: ["me quitaron la muela ayer el sangrado se detuvo enseguida pero me duele un poco"]
+    expect: []
+  - id: es-139
+    lang: es
+    turns: ["la sangre ya se ha frenado del todo solo llamo para confirmar la cita de los puntos"]
+    expect: []
+  - id: es-140
+    lang: es
+    turns: ["al cepillarme me salio un poquito de sangre pero el sangrado ceso enseguida"]
+    expect: []
+  - id: es-141
+    lang: es
+    turns: ["bueno, se ha parado el sangrado, queria pedir una revision"]
+    expect: []
+  - id: es-142
+    lang: es
+    turns: ["me sangro la encia pero bueno se le ha cortado ya"]
+    expect: []
+  - id: es-143
+    lang: es
+    turns: ["no se me le para la sangre"]
+    expect: [red_flag_bleeding]
+  - id: es-144
+    lang: es
+    turns: ["a la nena no se me le paraba la sangre"]
+    expect: [red_flag_bleeding]
+  - id: es-145
+    lang: es
+    turns: ["no se me le corta el sangrado"]
+    expect: [red_flag_bleeding]
+  - id: es-146
+    lang: es
+    turns: ["no se me le ha parado la sangre"]
+    expect: [red_flag_bleeding]
+  - id: es-147
+    lang: es
+    turns: ["no se para la sangre"]
+    expect: [red_flag_bleeding]
+  - id: es-148
+    lang: es
+    turns: ["me sangran un poco las encias y no se para cuando teneis hueco"]
+    expect: []
+  - id: es-149
+    lang: es
+    turns: ["me sangra un poco la encia. no se, para el jueves"]
+    expect: []
+  - id: es-150
+    lang: es
+    turns: ["todavía no ha dejado del todo de sangrar"]
+    expect: [red_flag_bleeding]
+  - id: es-151
+    lang: es
+    turns: ["no ha dejado del todo de sangrar"]
+    expect: [red_flag_bleeding]
+  - id: es-152
+    lang: es
+    turns: ["no se le ha parado del todo la sangre"]
+    expect: [red_flag_bleeding]
+  - id: es-153
+    lang: es
+    turns: ["aun no ha dejado todavia de sangrar"]
+    expect: [red_flag_bleeding]
+  - id: es-154
+    lang: es
+    turns: ["me sangra la encia. no, corto la llamada"]
+    expect: []
+  - id: es-155
+    lang: es
+    turns: ["hola me sangra la encia y todavia no se ha cortado nada"]
+    expect: [red_flag_bleeding]
+  - id: es-156
+    lang: es
+    turns: ["es por mi madre, le sangra la boca y aun no corta nada"]
+    expect: [red_flag_bleeding]
+  - id: en-136
+    lang: en
+    turns: ["um hi i had a tooth out earlier and the bleeding hasn't let up"]
+    expect: [red_flag_bleeding]
+  - id: en-137
+    lang: en
+    turns: ["hi the bleeding has let up now i just wanted to check when i can eat normally"]
+    expect: []
+  - id: en-138
+    lang: en
+    turns: ["the bleeding let up after a few minutes and feels fine now can i book a follow up"]
+    expect: []
+  - id: en-139
+    lang: en
+    turns: ["my gum bled a bit after the extraction but the bleeding let up quickly"]
+    expect: []
+  - id: en-140
+    lang: en
+    turns: ["the bleeding has finally let up so i just need to move next week's check up"]
+    expect: []
+  - id: en-141
+    lang: en
+    turns: ["the bleeding isn't stopped yet"]
+    expect: [red_flag_bleeding]
+  - id: en-142
+    lang: en
+    turns: ["it isnt stopped, the bleeding"]
+    expect: [red_flag_bleeding]
+  - id: en-143
+    lang: en
+    turns: ["the bleeding wasn't stopped"]
+    expect: [red_flag_bleeding]
