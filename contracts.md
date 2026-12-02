@@ -482,7 +482,7 @@ The log is private: it holds transcripts and patient data. Only the console API 
 |---|---|---|
 | `call_started` | `schema`, `now` (call clock, ISO), `monotonic`, `voice`, `channel` (`browser`\|`bench`\|`eval`\|`phone`), `language` (starting language) | Built (no `schema` or `language` yet) |
 | `voice_config` | `voice` plus the layer's models and voice names, `voice_set` (§6.1), `clips_override?` | Built (`voice_set` to build) |
-| `transcript` | `role` `caller`\|`agent`, `text`, `interrupted?` (agent), `language?`, `speech?` (`[start, end]` of the caller speech segment), `echo?` (caller, §7.7) | Built (`speech`, `echo` to build) |
+| `transcript` | `role` `caller`\|`agent`, `text`, `interrupted?` (agent; not reported by `openai`, where the model handles barge-in itself and only a turn open at hang-up is marked), `language?`, `speech?` (`[start, end]` of the caller speech segment), `echo?` (caller, §7.7) | Built (`speech`, `echo` to build) |
 | `transcript_missing` | `speech` (`[start, end]`), `waited_secs` (§5.11) | To build |
 | `language_changed` | `language` | To build |
 | `greeting_latency` | `secs` | Built |

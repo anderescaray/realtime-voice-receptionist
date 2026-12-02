@@ -87,6 +87,39 @@ async def test_openai_greeting_is_trailing_developer_message(tmp_path):
     assert params["instructions"] == session.instructions()
 
 
+async def test_openai_session_start_carries_instructions_and_opens_with_greeting(
+    tmp_path, monkeypatch
+):
+    from pipecat.services.openai.live import events as live_events
+
+    from app import config
+    from app.voice import openai
+
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "test-key")
+    session = CallSession.start(calls_dir=tmp_path)
+    llm = openai.make_llm(session)
+    sent: list = []
+
+    async def capture(event):
+        sent.append(event)
+
+    monkeypatch.setattr(llm, "send_client_event", capture)
+    llm._context = openai.make_context(session)
+    await llm._send_session_config()
+
+    assert len(sent) == 1 and isinstance(sent[0], live_events.SessionStartEvent)
+    start = sent[0].session
+    assert start.model == "gpt-live-1"
+    assert start.instructions == session.instructions()
+    assert start.store is False
+    assert start.audio is not None and start.audio.output.voice == config.OPENAI_VOICE
+    assert isinstance(start.delegation, live_events.ClientDelegationConfig)
+    # The greeting cue is held back for the opening, not sent as prior history.
+    assert start.input is None
+    assert llm._opening_instruction is not None
+    assert session.greeting in llm._opening_instruction
+
+
 async def test_openai_usage_override_logs_live_seconds_and_skips_none(tmp_path, monkeypatch):
     from pipecat.services.openai.live import events as live_events
 

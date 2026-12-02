@@ -11,6 +11,11 @@ to mark when the caller stopped, for the shared latency observer; it cannot inte
 the model. The pipeline takes caller audio at 16 kHz, the rate Silero needs, and the
 service resamples it to the API's 24 kHz.
 
+The greeting is sent as the opening instruction, which this API speaks as commentary:
+the model may paraphrase it rather than read it word for word. Agent transcripts are
+not marked `interrupted` when the caller talks over the model, because no interruption
+passes through the pipeline; only a turn still open at hang-up is.
+
 Voice only for now: `delegation=None`, so there are no tools and no brain hand-off yet
 (any delegation request from the model is declined).
 

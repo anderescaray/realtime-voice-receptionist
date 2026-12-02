@@ -43,6 +43,7 @@ S2S_PER_MTOK = {
 # Speech-to-speech models billed per minute of live audio (prices as of 2026-12-02).
 # Usage reports are cumulative for the session, so only the largest value per model
 # counts, and never less than the call's length (see report()).
+S2S_PER_MIN_AS_OF = "2026-12-02"
 S2S_PER_MIN = {
     "gpt-live-1": 0.05,
 }
@@ -338,7 +339,8 @@ def main(argv: list[str]) -> None:
         print("no finished calls")
         return
     print(
-        f"Prices as of {PRICES_AS_OF}, at paid-tier rates (calls on a free tier were not billed).\n"
+        f"Prices as of {PRICES_AS_OF} (per-minute speech-to-speech: {S2S_PER_MIN_AS_OF}), "
+        "at paid-tier rates (calls on a free tier were not billed).\n"
     )
     print(f"{'call':12} {'setup':28} {'secs':>5} {'heard (§13)':<52} {'$':>7} {'$/min':>7}")
     for r in reports:
