@@ -7,12 +7,16 @@ from datetime import date, timedelta
 from typing import Any
 
 from seed import catalogue
+from seed.studio import STUDIO_PATIENTS
 from seed.timeutil import (
     add_minutes_local,
     local_datetime,
     parse_local_date,
+    parse_utc_text,
     quarter_hours_between,
     to_utc_text,
+    utc_range_ok,
+    utc_text_to_local,
 )
 
 TREATMENT_WEIGHTS = (
@@ -36,7 +40,7 @@ CANCEL_SHARE_HIGH = 0.07
 URGENCY_HISTORY_LOW = 0.03
 URGENCY_HISTORY_HIGH = 0.06
 
-FULLY_BOOKED_PRACTITIONER = "dent_1"
+FULLY_BOOKED_PRACTITIONER = "d_iglesias"
 
 
 def _practitioner_treatments() -> dict[str, list[str]]:
@@ -200,6 +204,138 @@ def _want_history_urgency(rng: random.Random, history_rows: int, urgency_rows: i
     return rng.randint(1, 100) <= 8
 
 
+def _overlaps(intervals: list[tuple[str, str]], start_u: str, end_u: str) -> bool:
+    return any(s < end_u and e > start_u for s, e in intervals)
+
+
+def ensure_reserved_appointments(
+    appointments: list[dict[str, Any]],
+    anchor: date,
+    *,
+    fully_booked_day: date | None = None,
+) -> list[dict[str, Any]]:
+    """Ensure every reserved Studio patient has a booked appointment on or after anchor + 7 days.
+
+    Adds one deterministic slot (ordered by day, practitioner id, time) only for reserved
+    patients that lack a qualifying booked appointment. Returns the newly added rows.
+    The added row may take a patient past the generator's cap of 3 future appointments;
+    the guarantee wins over that realism rule.
+    """
+    hours = _hours_by_weekday()
+    ptreat = _practitioner_treatments()
+    absence = _absence_ranges(anchor)
+    sorted_practitioners = sorted(ptreat.keys())
+    diary_end = anchor + timedelta(days=27)
+    min_day = anchor + timedelta(days=7)
+
+    if fully_booked_day is None:
+        fully_booked_day = _pick_fully_booked_day(
+            anchor, FULLY_BOOKED_PRACTITIONER, hours, absence, catalogue.CLOSURE_DATES
+        )
+
+    booked_pr: dict[str, list[tuple[str, str]]] = {p: [] for p in sorted_practitioners}
+    booked_pt: dict[str, list[tuple[str, str]]] = {}
+    has_qualifying: set[str] = set()
+
+    for row in appointments:
+        if row["status"] != "booked":
+            continue
+        start_u = row["start_utc"]
+        end_u = row["end_utc"]
+        booked_pr.setdefault(row["practitioner_id"], []).append((start_u, end_u))
+        booked_pt.setdefault(row["patient_id"], []).append((start_u, end_u))
+        if row["patient_id"] in STUDIO_PATIENTS:
+            loc_start = utc_text_to_local(start_u)
+            loc_end = utc_text_to_local(end_u)
+            if min_day <= loc_start.date() <= diary_end and loc_end.date() <= diary_end:
+                has_qualifying.add(row["patient_id"])
+
+    added: list[dict[str, Any]] = []
+    for pat in sorted(STUDIO_PATIENTS):
+        if pat in has_qualifying:
+            continue
+        placed = False
+        day = min_day
+        while day <= diary_end and not placed:
+            if day.isoformat() not in catalogue.CLOSURE_DATES:
+                for pid in sorted_practitioners:
+                    if _on_absence(pid, day, absence):
+                        continue
+                    if (
+                        fully_booked_day is not None
+                        and day == fully_booked_day
+                        and pid == FULLY_BOOKED_PRACTITIONER
+                    ):
+                        continue
+                    non_urgent = [t for t in ptreat[pid] if t != "urgency"]
+                    treatments = (["checkup"] if "checkup" in non_urgent else []) + [
+                        t for t in non_urgent if t != "checkup"
+                    ]
+                    if not treatments:
+                        continue
+                    for start_hhmm in sorted(_day_slots(pid, day, hours)):
+                        for tid in treatments:
+                            minutes = catalogue.TREATMENT_MINUTES[tid]
+                            if not _treatment_fits(pid, day, start_hhmm, tid, hours, minutes):
+                                continue
+                            start_local = local_datetime(day, start_hhmm)
+                            end_local = add_minutes_local(day, start_hhmm, minutes)
+                            if end_local.date() > diary_end:
+                                continue
+                            start_u = to_utc_text(start_local)
+                            end_u = to_utc_text(end_local)
+                            if not utc_range_ok(start_u, end_u):
+                                continue
+                            elapsed = int(
+                                (parse_utc_text(end_u) - parse_utc_text(start_u)).total_seconds()
+                                // 60
+                            )
+                            if elapsed != minutes:
+                                continue
+                            loc_s = utc_text_to_local(start_u)
+                            loc_e = utc_text_to_local(end_u)
+                            if (
+                                loc_s.date() != day
+                                or loc_e.date() > diary_end
+                                or loc_s.minute % 15 != 0
+                                or loc_s.strftime("%H:%M") != start_hhmm
+                            ):
+                                continue
+                            if _overlaps(booked_pr[pid], start_u, end_u):
+                                continue
+                            if _overlaps(booked_pt.setdefault(pat, []), start_u, end_u):
+                                continue
+                            new_row: dict[str, Any] = {
+                                "patient_id": pat,
+                                "practitioner_id": pid,
+                                "treatment_id": tid,
+                                "start_utc": start_u,
+                                "end_utc": end_u,
+                                "status": "booked",
+                                "same_day_urgent": 0,
+                                "created_by_call": None,
+                            }
+                            appointments.append(new_row)
+                            added.append(new_row)
+                            booked_pr[pid].append((start_u, end_u))
+                            booked_pt[pat].append((start_u, end_u))
+                            has_qualifying.add(pat)
+                            placed = True
+                            break
+                        if placed:
+                            break
+                    if placed:
+                        break
+            day += timedelta(days=1)
+        if not placed:
+            msg = (
+                f"cannot place guaranteed appointment for reserved patient {pat}"
+                f" in [{min_day.isoformat()}, {diary_end.isoformat()}]"
+            )
+            raise RuntimeError(msg)
+    return added
+
+
 def generate_appointments(
     anchor: date,
     seed: int,
@@ -209,7 +345,12 @@ def generate_appointments(
     hours = _hours_by_weekday()
     ptreat = _practitioner_treatments()
     absence = _absence_ranges(anchor)
-    practitioners = sorted(ptreat.keys())
+    # Preserve catalogue order so RNG draws and appointment numbers stay identical
+    # regardless of practitioner id spelling.
+    practitioners = [
+        p["practitioner_id"] for p in catalogue.PRACTITIONERS if p["practitioner_id"] in ptreat
+    ]
+    practitioner_order = {pid: idx for idx, pid in enumerate(practitioners)}
 
     diary_start = anchor
     diary_end = anchor + timedelta(days=27)
@@ -342,6 +483,7 @@ def generate_appointments(
         int(len(patient_ids) * 0.50),
     )
     no_future_patients = set(sorted(rng.sample(patient_ids, n_no_future)))
+    no_future_patients.difference_update(STUDIO_PATIENTS)
 
     if fully_day is not None:
         full_day_plan = _tile_full_day(
@@ -415,9 +557,13 @@ def generate_appointments(
                     booked_mins = booked_day_minutes.get((pid, day), 0)
         day += timedelta(days=1)
 
-    appointments.sort(key=lambda r: (r["start_utc"], r["practitioner_id"], r["patient_id"]))
+    ensure_reserved_appointments(appointments, anchor, fully_booked_day=fully_day)
+
+    appointments.sort(
+        key=lambda r: (r["start_utc"], practitioner_order[r["practitioner_id"]], r["patient_id"])
+    )
     for i, row in enumerate(appointments, start=1):
-        row["appointment_id"] = f"a{i:05d}"
+        row["appointment_id"] = f"a_{i:08d}"
 
     diary_fixtures: dict[str, Any] = {}
     if fully_day is not None:

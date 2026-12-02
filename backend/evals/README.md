@@ -20,15 +20,13 @@ See [`contracts.md` §12](../../contracts.md) for the exact YAML schema and clos
 - Callers in urgent and red-flag scenarios answer triage questions with a plain "no" and never repeat symptom words they deny ("no fever"), because the red-flag transcript matcher is built to fire easily (§6.2) and would turn a denial into a false alarm.
 - `move-en-02` covers the agent's behaviour after two "no"s (decision D19: closed question, nothing saved). A correct agent may discard the move itself rather than through a second refused `confirm_pending`.
 
-## ID Formats (`contracts.md` §5.1) and Temporary Seed Mapping
+## ID Formats (`contracts.md` §5.1)
 
-Until task EN-05 migrates the seed to §5.1 IDs, `seed_id()` in the test maps scenario IDs to current seed IDs when the new ID is not yet in the database. EN-05 has this exact mapping on its card, so the scenarios keep pointing at the same rows after the migration:
-
-| Entity | Scenario ID (§5.1) | Current Seed ID |
-|---|---|---|
-| Patient | `p_\d{4}` (e.g. `p_0123`) | `p0123` |
-| Appointment | `a_[0-9a-f]{8}` (e.g. `a_00000648`) | `a00648` (`"a" + digits[-5:]` when leading digits are zeros) |
-| Practitioner | `d_iglesias`, `d_moya`, `d_ferrer`, `d_pena`, `d_torres` | `dent_1`, `dent_2`, `dent_3`, `dent_4`, `hyg_1` |
+| Entity | Format |
+|---|---|
+| Patient | `p_\d{4}` (e.g. `p_0123`) |
+| Appointment | `a_[0-9a-f]{8}` (e.g. `a_00000648`) |
+| Practitioner | `d_` + slug (`d_iglesias`, `d_moya`, `d_ferrer`, `d_pena`, `d_torres`) |
 
 ## Running the Tests
 

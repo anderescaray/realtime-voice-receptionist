@@ -25,17 +25,6 @@ MADRID = ZoneInfo("Europe/Madrid")
 
 _PARTICLES = frozenset({"de", "del", "la", "las", "los", "y", "i"})
 
-_PRACTITIONER_MAP: dict[str, str] = {
-    "d_iglesias": "dent_1",
-    "d_moya": "dent_2",
-    "d_ferrer": "dent_3",
-    "d_pena": "dent_4",
-    "d_torres": "hyg_1",
-}
-
-_PATIENT_RE = re.compile(r"^p_(\d{4})$")
-_APPOINTMENT_RE = re.compile(r"^a_([0-9a-f]{8})$")
-
 _HARD_CASE_IDS: tuple[str, ...] = (
     "book_known-en-02",
     "move-es-02",
@@ -58,44 +47,6 @@ _HARD_CASE_IDS: tuple[str, ...] = (
 
 SCENARIOS = load_scenarios()
 SCENARIO_IDS = [str(s.get("id", f"idx_{i}")) for i, s in enumerate(SCENARIOS)]
-
-_EXISTING_DB_IDS: set[str] = set()
-
-
-def _row_exists(conn: sqlite3.Connection | None, sql: str, row_id: str) -> bool:
-    if conn is not None:
-        return conn.execute(sql, (row_id,)).fetchone() is not None
-    return row_id in _EXISTING_DB_IDS
-
-
-def seed_id(new_id: str, conn: sqlite3.Connection | None = None) -> str:
-    """Return ``new_id`` if present in the seeded DB, otherwise the pre-EN-05 id."""
-    for sql in (
-        "SELECT 1 FROM patients WHERE patient_id = ?",
-        "SELECT 1 FROM appointments WHERE appointment_id = ?",
-        "SELECT 1 FROM practitioners WHERE practitioner_id = ?",
-    ):
-        if _row_exists(conn, sql, new_id):
-            return new_id
-
-    if m := _PATIENT_RE.match(new_id):
-        return f"p{m.group(1)}"
-
-    if m := _APPOINTMENT_RE.match(new_id):
-        digits = m.group(1)
-        if not digits.startswith("000") or not digits.isdigit():
-            msg = f"cannot map appointment id {new_id!r} to 5-digit seed id"
-            raise ValueError(msg)
-        return f"a{digits[-5:]}"
-
-    if new_id.startswith("d_"):
-        if new_id not in _PRACTITIONER_MAP:
-            msg = f"unknown practitioner id: {new_id!r}"
-            raise ValueError(msg)
-        return _PRACTITIONER_MAP[new_id]
-
-    msg = f"unsupported id format: {new_id!r}"
-    raise ValueError(msg)
 
 
 @dataclass(frozen=True)
@@ -134,14 +85,6 @@ def seed_db(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SeedData]:
 
         appt_rows = conn.execute("SELECT * FROM appointments")
         appointments = {r["appointment_id"]: dict(r) for r in appt_rows}
-
-        prac_rows = conn.execute("SELECT practitioner_id FROM practitioners")
-        practitioners = {r["practitioner_id"] for r in prac_rows}
-
-        _EXISTING_DB_IDS.clear()
-        _EXISTING_DB_IDS.update(patients)
-        _EXISTING_DB_IDS.update(appointments)
-        _EXISTING_DB_IDS.update(practitioners)
 
         treat_rows = conn.execute("SELECT treatment_id, minutes FROM treatments")
         treatment_minutes = {r["treatment_id"]: int(r["minutes"]) for r in treat_rows}
@@ -406,7 +349,7 @@ def test_validate_shape_catches_errors() -> None:
         ("after not before", {**book, "after": "2026-11-21"}),
         ("unknown treatment", {**book, "treatment": "whitening"}),
         ("extra key", {**book, "slot": "s_00000001"}),
-        ("bad patient id", {**book, "patient": "p0001"}),
+        ("bad patient id", {**book, "patient": "p1234"}),
     ]
     for label, change in bad_cases:
         broken = copy.deepcopy(base)
@@ -525,7 +468,7 @@ def test_facts_against_seed(scenario: dict[str, Any], seed_db: SeedData) -> None
             assert dob is not None, "scenario with p_ patient must have facts.dob"
             identified = _identify_patient(seed_db, name, dob)
             assert len(identified) == 1
-            assert identified[0]["patient_id"] == seed_id(pat, seed_db.conn)
+            assert identified[0]["patient_id"] == pat
 
     for wrong_dob in facts.get("wrong_dobs", []):
         name_matches = _match_patients_by_name(seed_db, name)
@@ -571,9 +514,10 @@ def test_changes_against_seed(scenario: dict[str, Any], seed_db: SeedData) -> No
 
         if action == "book":
             pat_raw = change["patient"]
-            pat_id = None if pat_raw == "new" else seed_id(pat_raw, seed_db.conn)
-            prac_raw = change.get("practitioner")
-            prac_id = seed_id(prac_raw, seed_db.conn) if prac_raw else None
+            pat_id = None if pat_raw == "new" else pat_raw
+            if pat_id is not None:
+                assert pat_id in seed_db.patients
+            prac_id = change.get("practitioner")
             free_slots = _find_free_slots(
                 seed_db,
                 now_dt=now_dt,
@@ -588,7 +532,7 @@ def test_changes_against_seed(scenario: dict[str, Any], seed_db: SeedData) -> No
 
         elif action == "move":
             assert identified_patient is not None
-            appt_id = seed_id(change["appointment"], seed_db.conn)
+            appt_id = change["appointment"]
             assert appt_id in seed_db.appointments
             appt = seed_db.appointments[appt_id]
             assert appt["status"] == "booked"
@@ -596,8 +540,7 @@ def test_changes_against_seed(scenario: dict[str, Any], seed_db: SeedData) -> No
             assert _parse_utc(appt["start_utc"]) > now_dt
             assert appt["treatment_id"] == change["treatment"]
 
-            prac_raw = change.get("practitioner")
-            prac_id = seed_id(prac_raw, seed_db.conn) if prac_raw else None
+            prac_id = change.get("practitioner")
             if prac_id is not None:
                 assert prac_id in seed_db.practitioner_treatments[change["treatment"]]
 
@@ -616,7 +559,7 @@ def test_changes_against_seed(scenario: dict[str, Any], seed_db: SeedData) -> No
 
         elif action == "cancel":
             assert identified_patient is not None
-            appt_id = seed_id(change["appointment"], seed_db.conn)
+            appt_id = change["appointment"]
             assert appt_id in seed_db.appointments
             appt = seed_db.appointments[appt_id]
             assert appt["status"] == "booked"
@@ -627,7 +570,7 @@ def test_changes_against_seed(scenario: dict[str, Any], seed_db: SeedData) -> No
 
     if sid == "book_known-es-03":
         assert identified_patient is not None
-        iglesias_id = seed_id("d_iglesias", seed_db.conn)
+        iglesias_id = "d_iglesias"
         fb = seed_db.fixtures["fully_booked"]
         assert fb["date"] == "2026-11-18"
         assert fb["practitioner_id"] == iglesias_id

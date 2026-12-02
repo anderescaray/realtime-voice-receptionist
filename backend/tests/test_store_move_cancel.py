@@ -142,9 +142,9 @@ def _counts(conn: sqlite3.Connection) -> tuple[int, int, int]:
 def test_move_updates_row_and_changes(tmp_path: Path) -> None:
     conn = _seeded_db(tmp_path)
     before_appts = conn.execute("SELECT COUNT(*) FROM appointments").fetchone()[0]
-    appointment_id = "a00369"
+    appointment_id = "a_00000369"
     target = _madrid(2027, 1, 11, 10, 0)
-    change = _pending_move(conn, appointment_id, practitioner_id="dent_2", start=target)
+    change = _pending_move(conn, appointment_id, practitioner_id="d_moya", start=target)
     result = save(conn, change, now=NOW, saved_utc=SAVED_UTC)
 
     assert result.kind == "move"
@@ -154,7 +154,7 @@ def test_move_updates_row_and_changes(tmp_path: Path) -> None:
         "SELECT * FROM appointments WHERE appointment_id = ?",
         (appointment_id,),
     ).fetchone()
-    assert row["practitioner_id"] == "dent_2"
+    assert row["practitioner_id"] == "d_moya"
     assert row["start_utc"] == "2027-01-11T09:00:00Z"
     assert row["end_utc"] == "2027-01-11T09:30:00Z"
     assert conn.execute("SELECT COUNT(*) FROM appointments").fetchone()[0] == before_appts
@@ -167,17 +167,17 @@ def test_move_updates_row_and_changes(tmp_path: Path) -> None:
         details["before"]["appointment"]["start_utc"]
         != details["after"]["appointment"]["start_utc"]
     )
-    assert details["after"]["appointment"]["practitioner_id"] == "dent_2"
+    assert details["after"]["appointment"]["practitioner_id"] == "d_moya"
 
 
 def test_move_overlap_errors(tmp_path: Path) -> None:
     conn = _seeded_db(tmp_path)
-    blocking = _booked_row(conn, "a00369")
+    blocking = _booked_row(conn, "a_00000369")
     block_start = _utc_row(str(blocking["start_utc"]))
     mover = conn.execute(
         """
         SELECT appointment_id, patient_id FROM appointments
-        WHERE status = 'booked' AND appointment_id <> 'a00369'
+        WHERE status = 'booked' AND appointment_id <> 'a_00000369'
           AND patient_id <> ?
         LIMIT 1
         """,
@@ -200,16 +200,16 @@ def test_move_overlap_errors(tmp_path: Path) -> None:
     assert conn.execute("SELECT COUNT(*) FROM changes").fetchone()[0] == 0
 
     overlap_appt = conn.execute(
-        "SELECT start_utc, end_utc FROM appointments WHERE appointment_id = 'a00097'",
+        "SELECT start_utc, end_utc FROM appointments WHERE appointment_id = 'a_00000097'",
     ).fetchone()
     assert overlap_appt is not None
     overlap_start = _utc_row(str(overlap_appt["start_utc"]))
     patient_overlap = _pending_move(
         conn,
-        "a00369",
+        "a_00000369",
         operation_key="c2:1",
         call_id="c2",
-        practitioner_id="dent_3",
+        practitioner_id="d_ferrer",
         start=overlap_start,
         minutes=30,
     )
@@ -222,7 +222,7 @@ def test_move_overlap_errors(tmp_path: Path) -> None:
 
 def test_move_self_overlap_allowed(tmp_path: Path) -> None:
     conn = _seeded_db(tmp_path)
-    appointment_id = "a00010"
+    appointment_id = "a_00000010"
     row = _booked_row(conn, appointment_id)
     seen_start = _utc_row(str(row["start_utc"]))
     seen_end = _utc_row(str(row["end_utc"]))
@@ -241,9 +241,9 @@ def test_move_self_overlap_allowed(tmp_path: Path) -> None:
 def test_stale_view_rejected(tmp_path: Path) -> None:
     conn = _seeded_db(tmp_path)
 
-    row_a = _booked_row(conn, "a00369")
+    row_a = _booked_row(conn, "a_00000369")
     pid_a, pr_a, start_a, end_a = _seen_from_row(row_a)
-    conn.execute("UPDATE appointments SET status = 'cancelled' WHERE appointment_id = 'a00369'")
+    conn.execute("UPDATE appointments SET status = 'cancelled' WHERE appointment_id = 'a_00000369'")
     with pytest.raises(StoreError) as exc:
         save(
             conn,
@@ -252,7 +252,7 @@ def test_stale_view_rejected(tmp_path: Path) -> None:
                 call_id="stale",
                 kind="cancel",
                 cancel=Cancel(
-                    appointment_id="a00369",
+                    appointment_id="a_00000369",
                     patient_id=pid_a,
                     seen_practitioner_id=pr_a,
                     seen_start=start_a,
@@ -265,13 +265,13 @@ def test_stale_view_rejected(tmp_path: Path) -> None:
     assert exc.value.code == "appointment_not_seen"
     assert conn.execute("SELECT COUNT(*) FROM changes").fetchone()[0] == 0
 
-    row_b = _booked_row(conn, "a00001")
+    row_b = _booked_row(conn, "a_00000001")
     pid_b, pr_b, start_b, end_b = _seen_from_row(row_b)
     conn.execute(
         """
         UPDATE appointments
         SET start_utc = '2027-02-01T09:00:00Z', end_utc = '2027-02-01T09:30:00Z'
-        WHERE appointment_id = 'a00001'
+        WHERE appointment_id = 'a_00000001'
         """
     )
     with pytest.raises(StoreError) as exc2:
@@ -282,7 +282,7 @@ def test_stale_view_rejected(tmp_path: Path) -> None:
                 call_id="stale",
                 kind="cancel",
                 cancel=Cancel(
-                    appointment_id="a00001",
+                    appointment_id="a_00000001",
                     patient_id=pid_b,
                     seen_practitioner_id=pr_b,
                     seen_start=start_b,
@@ -296,15 +296,15 @@ def test_stale_view_rejected(tmp_path: Path) -> None:
 
     wrong_patient = _pending_cancel(
         conn,
-        "a00010",
+        "a_00000010",
         operation_key="stale:3",
-        seen_override={"patient_id": "p0001"},
+        seen_override={"patient_id": "p_0001"},
     )
     with pytest.raises(StoreError) as exc3:
         save(conn, wrong_patient, now=NOW, saved_utc=SAVED_UTC)
     assert exc3.value.code == "appointment_not_seen"
 
-    row_c = _booked_row(conn, "a00010")
+    row_c = _booked_row(conn, "a_00000010")
     pid_c, pr_c, start_c, end_c = _seen_from_row(row_c)
     with pytest.raises(StoreError) as exc4:
         save(
@@ -329,7 +329,7 @@ def test_stale_view_rejected(tmp_path: Path) -> None:
 
 def test_cancel_frees_slot(tmp_path: Path) -> None:
     conn = _seeded_db(tmp_path)
-    appointment_id = "a00372"
+    appointment_id = "a_00000372"
     change = _pending_cancel(conn, appointment_id, operation_key="c_cancel:1", call_id="c_cancel")
     result = save(conn, change, now=NOW, saved_utc=SAVED_UTC)
     assert result.kind == "cancel"
@@ -359,7 +359,7 @@ def test_cancel_frees_slot(tmp_path: Path) -> None:
         call_id="c2",
         kind="book",
         booking=Booking(
-            patient_id="p0002",
+            patient_id="p_0002",
             practitioner_id=str(row["practitioner_id"]),
             treatment="checkup",
             start=start,
@@ -372,7 +372,7 @@ def test_cancel_frees_slot(tmp_path: Path) -> None:
 
 def test_move_cancel_idempotent(tmp_path: Path) -> None:
     conn = _seeded_db(tmp_path)
-    move = _pending_move(conn, "a00369", start=_madrid(2027, 1, 12, 11, 0))
+    move = _pending_move(conn, "a_00000369", start=_madrid(2027, 1, 12, 11, 0))
     first = save(conn, move, now=NOW, saved_utc=SAVED_UTC)
     before = _counts(conn)
     second = save(conn, move, now=NOW, saved_utc=SAVED_UTC)
@@ -384,7 +384,7 @@ def test_move_cancel_idempotent(tmp_path: Path) -> None:
     cancel_appt = conn.execute(
         """
         SELECT appointment_id FROM appointments
-        WHERE status = 'booked' AND appointment_id <> 'a00369'
+        WHERE status = 'booked' AND appointment_id <> 'a_00000369'
         LIMIT 1
         """
     ).fetchone()
@@ -410,8 +410,8 @@ def test_move_same_day_urgent_flag(tmp_path: Path) -> None:
         call_id="c1",
         kind="book",
         booking=Booking(
-            patient_id="p0005",
-            practitioner_id="dent_1",
+            patient_id="p_0005",
+            practitioner_id="d_iglesias",
             treatment="urgency",
             start=_madrid(2027, 1, 15, 10, 0),
             end=_madrid(2027, 1, 15, 10, 30),
@@ -465,8 +465,8 @@ def test_cancelling_a_same_day_urgency_never_flags_the_call(tmp_path: Path) -> N
         call_id="c1",
         kind="book",
         booking=Booking(
-            patient_id="p0005",
-            practitioner_id="dent_1",
+            patient_id="p_0005",
+            practitioner_id="d_iglesias",
             treatment="urgency",
             start=_madrid(2026, 11, 16, 13, 0),
             end=_madrid(2026, 11, 16, 13, 30),
@@ -490,7 +490,7 @@ def test_store_unavailable_on_move(tmp_path: Path) -> None:
     holder = open_db(db_path)
     saver = open_db(db_path, busy_timeout_ms=100)
     holder.execute("BEGIN IMMEDIATE")
-    change = _pending_move(saver, "a00369", start=_madrid(2027, 1, 14, 9, 0))
+    change = _pending_move(saver, "a_00000369", start=_madrid(2027, 1, 14, 9, 0))
     before = _counts(saver)
     with pytest.raises(StoreError) as exc:
         save(saver, change, now=NOW, saved_utc=SAVED_UTC)

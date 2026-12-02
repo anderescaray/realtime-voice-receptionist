@@ -45,8 +45,8 @@ def _pending_book(
     *,
     operation_key: str = "c1:1",
     call_id: str = "c1",
-    patient_id: str = "p0001",
-    practitioner_id: str = "dent_1",
+    patient_id: str = "p_0001",
+    practitioner_id: str = "d_iglesias",
     treatment: str = "checkup",
     start: datetime | None = None,
     minutes: int = 30,
@@ -82,7 +82,7 @@ def test_book_seeded_patient(tmp_path: Path) -> None:
 
     assert result.operation_key == "c1:1"
     assert result.kind == "book"
-    assert result.patient_id == "p0001"
+    assert result.patient_id == "p_0001"
     assert result.same_day_urgent is False
     assert result.already_saved is False
     assert result.appointment_id is not None
@@ -108,8 +108,8 @@ def test_book_seeded_patient(tmp_path: Path) -> None:
     appt = details["after"]["appointment"]
     assert details["before"] is None
     assert appt["appointment_id"] == result.appointment_id
-    assert appt["patient_id"] == "p0001"
-    assert appt["practitioner_id"] == "dent_1"
+    assert appt["patient_id"] == "p_0001"
+    assert appt["practitioner_id"] == "d_iglesias"
     assert appt["treatment_id"] == "checkup"
     assert appt["status"] == "booked"
     assert appt["same_day_urgent"] == 0
@@ -224,7 +224,7 @@ def test_register_book_two_changes(tmp_path: Path) -> None:
     pending = staging.stage_booking(
         Booking(
             patient_id="p_new1",
-            practitioner_id="dent_2",
+            practitioner_id="d_moya",
             treatment="checkup",
             start=start,
             end=start + timedelta(minutes=30),
@@ -297,7 +297,7 @@ def test_idempotent_save(tmp_path: Path) -> None:
     combo = staging.stage_booking(
         Booking(
             patient_id="p_new1",
-            practitioner_id="dent_3",
+            practitioner_id="d_ferrer",
             treatment="filling",
             start=start,
             end=start + timedelta(minutes=45),
@@ -318,7 +318,7 @@ def test_overlap_mapping(tmp_path: Path) -> None:
     existing = conn.execute(
         """
         SELECT patient_id, practitioner_id, start_utc, end_utc, status
-        FROM appointments WHERE appointment_id = 'a00369'
+        FROM appointments WHERE appointment_id = 'a_00000369'
         """
     ).fetchone()
     assert existing["status"] == "booked"
@@ -326,7 +326,7 @@ def test_overlap_mapping(tmp_path: Path) -> None:
 
     slot_taken_change = _pending_book(
         operation_key="c1:1",
-        patient_id="p0002",
+        patient_id="p_0002",
         practitioner_id=existing["practitioner_id"],
         start=start,
         minutes=30,
@@ -342,7 +342,7 @@ def test_overlap_mapping(tmp_path: Path) -> None:
         operation_key="c2:1",
         call_id="c2",
         patient_id=existing["patient_id"],
-        practitioner_id="dent_3",
+        practitioner_id="d_ferrer",
         start=start,
         minutes=30,
     )
@@ -368,7 +368,7 @@ def test_overlap_mapping(tmp_path: Path) -> None:
     touching = _pending_book(
         operation_key="c4:1",
         call_id="c4",
-        patient_id="p0010",
+        patient_id="p_0010",
         practitioner_id=existing["practitioner_id"],
         start=gap_start,
         minutes=15,
@@ -379,7 +379,7 @@ def test_overlap_mapping(tmp_path: Path) -> None:
     cancelled = conn.execute(
         """
         SELECT practitioner_id, start_utc, end_utc FROM appointments
-        WHERE appointment_id = 'a00124'
+        WHERE appointment_id = 'a_00000124'
         """
     ).fetchone()
     c_start = datetime.fromisoformat(cancelled["start_utc"].replace("Z", "+00:00"))
@@ -387,7 +387,7 @@ def test_overlap_mapping(tmp_path: Path) -> None:
     over_cancelled = _pending_book(
         operation_key="c5:1",
         call_id="c5",
-        patient_id="p0011",
+        patient_id="p_0011",
         practitioner_id=cancelled["practitioner_id"],
         start=c_start,
         minutes=int((c_end - c_start).total_seconds() // 60),
@@ -401,7 +401,7 @@ def test_register_book_overlap_rolls_back_all(tmp_path: Path) -> None:
     existing = conn.execute(
         """
         SELECT practitioner_id, start_utc, end_utc
-        FROM appointments WHERE appointment_id = 'a00369'
+        FROM appointments WHERE appointment_id = 'a_00000369'
         """
     ).fetchone()
     start = datetime.fromisoformat(existing["start_utc"].replace("Z", "+00:00"))
@@ -436,7 +436,7 @@ def test_register_book_overlap_rolls_back_all(tmp_path: Path) -> None:
 
 def test_already_registered(tmp_path: Path) -> None:
     conn = _seeded_db(tmp_path)
-    seeded = conn.execute("SELECT * FROM patients WHERE patient_id = 'p0296'").fetchone()
+    seeded = conn.execute("SELECT * FROM patients WHERE patient_id = 'p_0296'").fetchone()
     duplicate = PendingChange(
         operation_key="c1:1",
         call_id="c1",
@@ -487,7 +487,7 @@ def test_store_unavailable_busy(tmp_path: Path) -> None:
 
 def test_bad_change_cases(tmp_path: Path) -> None:
     conn = _seeded_db(tmp_path)
-    bad_patient = _pending_book(operation_key="c1:1", patient_id="p9999")
+    bad_patient = _pending_book(operation_key="c1:1", patient_id="p_9999")
     before = _counts(conn)
     with pytest.raises(StoreError) as exc:
         save(conn, bad_patient, now=NOW, saved_utc=SAVED_UTC)
@@ -514,12 +514,12 @@ def test_bad_change_cases(tmp_path: Path) -> None:
 def test_connection_usable_after_store_error(tmp_path: Path) -> None:
     conn = _seeded_db(tmp_path)
     existing = conn.execute(
-        "SELECT practitioner_id, start_utc FROM appointments WHERE appointment_id = 'a00369'"
+        "SELECT practitioner_id, start_utc FROM appointments WHERE appointment_id = 'a_00000369'"
     ).fetchone()
     start = datetime.fromisoformat(existing["start_utc"].replace("Z", "+00:00"))
     clash = _pending_book(
         operation_key="c1:1",
-        patient_id="p0003",
+        patient_id="p_0003",
         practitioner_id=existing["practitioner_id"],
         start=start,
     )
@@ -547,7 +547,7 @@ def test_a_saved_key_retried_as_another_kind_is_refused(tmp_path: Path) -> None:
     extended = staging.stage_booking(
         Booking(
             patient_id="p_new1",
-            practitioner_id="dent_1",
+            practitioner_id="d_iglesias",
             treatment="checkup",
             start=datetime(2027, 1, 20, 10, 0, tzinfo=MADRID),
             end=datetime(2027, 1, 20, 10, 30, tzinfo=MADRID),
