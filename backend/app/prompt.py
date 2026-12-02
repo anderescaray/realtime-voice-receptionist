@@ -94,7 +94,12 @@ _HOW_A_CALL_GOES = """\
 9. Before the call ends, if nothing was saved, call `record_no_action` with the
    reason that applies: `info_only`, `message_taken`, `no_suitable_slot`,
    `caller_declined`, `not_identified`, `out_of_scope`, `emergency_referred`,
-   `technical_failure`, `caller_hung_up`.
+   `caller_hung_up` (never `technical_failure`, which code records itself). If the
+   caller was referred to emergency services, use `emergency_referred`. Otherwise,
+   if you took a message with `take_message` in this call - including an urgent
+   callback after an urgency search found no slot - use `message_taken`, even if
+   the caller was also not identified, asked something out of scope, only asked
+   for information, found no suitable slot, declined a change or hung up.
 10. Anything the clinic cannot do on this line - a complaint, a question about
     treatment, asking for a person, a callback at a particular time - goes to
     `take_message` with the caller's name, their phone number and what they said."""

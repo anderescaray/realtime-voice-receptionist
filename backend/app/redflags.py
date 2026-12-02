@@ -511,22 +511,34 @@ BLEEDING_EN = Phrases(
 
 HEAVY_ES = Phrases(
     fires=(
-        r"\bno (se )?(me |le |nos )*"
-        r"(para|paraba|paro|corta|cortaba|corto|detiene|detenia|frena|frenaba|cesa|cesaba)\b"
+        # Bare "no para" and "no se para" can be the preposition "para" ("no, para el
+        # jueves"; "no sé, para el jueves" normalises to "no se para"), so keep the
+        # lookahead there; "cortar" forms also carry an unrelated-object lookahead
+        # ("no, corto la llamada"; "el dentista no me ha cortado nada").
+        r"\b(no|nunca|tampoco|jamas) (se )?para\b"
         r"(?! (manana|hoy|el|la|las|los|que|mi|ti|una|un|ir|cuando|nada)\b)",
+        r"\b(no|nunca|tampoco|jamas) (se )?(me |le |te |nos |les ){1,2}para\b",
+        r"\b(no|nunca|tampoco|jamas) (se )?(me |le |te |nos |les ){0,2}"
+        r"(paraba|paro|detiene|detenia|detuvo|frena|frenaba|freno|cesa|cesaba|ceso)\b",
+        r"\b(no|nunca|tampoco|jamas) (se )?(me |le |te |nos |les ){0,2}"
+        r"(ha|han|habia|habian) (parado|detenido|frenado|cesado)\b",
+        r"\b(no|nunca|tampoco|jamas) (se )?(me |le |te |nos |les ){0,2}"
+        r"(corta|cortaba|corto|(ha|han|habia|habian) cortado)\b"
+        r"(?! (la llamada|la linea|el telefono|la comunicacion|nada|el pelo|las unas|el pan)\b)",
         r"no (consigo|puedo|logro|podemos) (parar\w*|cortar\w*|detener\w*|que pare|que se corte)",
         r"no hay (manera|forma|modo) de (que (pare|se pare|se corte)|parar\w*|cortar\w*)",
         r"imposible (parar\w*|cortar\w*|detener\w*|que pare|que se corte)",
         r"nada (lo |la )?(para|corta|detiene|frena)",
         r"no (deja|para|cesa) de",
         r"\b(no|nunca) (se )?(me |le |te )?(paro|paraba|dejo|dejaba|ceso|cesaba) de",
-        r"\bno (se )?(me |le |nos )*corta (la sangre|el sangrado)",
         r"que (deje|pare) de sangrar",
-        r"\b(no|nunca|todavia no|aun no|tampoco) (me |le |te |se )?(ha|he|han) (parado|dejado) de",
+        r"\b(no|nunca|todavia no|aun no|tampoco|jamas) (se )?(me |le |te |nos |les ){0,2}"
+        r"(ha|he|han|habia|habian) (parado|dejado|cesado) "
+        r"((del todo|por completo|completamente|todavia|aun|nunca|jamas) ){0,2}de\b",
         r"sangr\w* (un monton|una barbaridad|a lo bestia|muchisimo|a saco)",
         r"(todavia|aun) sangr",
         r"sangra y sangra",
-        r"(todavia|aun) no (ha parado|se ha parado|se ha cortado|para|corta)",
+        r"(todavia|aun) no (ha parado|se ha parado|para)",
         r"(sigo|sigue|siguen|segu(imos|ia|ian|iamos)) "
         r"(sangrando|echando sangre|saliendo|sin cortarse|sin parar)",
         r"sigue sin (parar|cortarse|detenerse|coagular)",
@@ -537,9 +549,7 @@ HEAVY_ES = Phrases(
         r"(de continuo|continuamente|constantemente|constante|ininterrumpid\w*)",
         r"no (se )?(me |le )?coagula",
         r"no (ha|habia|han|habian) coagulado",
-        r"\bno (se )?(me |le |nos )*"
-        r"(para|paraba|paro|corta|cortaba|corto|detiene|detenia|frena|frenaba|cesa|cesaba) "
-        r"(la sangre|el sangrado|la hemorragia)",
+        r"\b(no|nunca|tampoco|jamas) (se )?para (la sangre|el sangrado|la hemorragia)\b",
         r"a (chorro|chorros|borbotones|mares|raudales)",
         r"(mucha|muchisima|un monton de|demasiada|abundante) sangre",
         r"bocanadas de sangre",
@@ -556,17 +566,25 @@ HEAVY_ES = Phrases(
 
 HEAVY_EN = Phrases(
     fires=(
-        r"(wo ?n ?t|will not|does ?n ?t|does not|would ?n ?t|would not|did ?n ?t|did not) "
+        r"\b(wo ?n ?t|will not|does ?n ?t|does not|would ?n ?t|would not|did ?n ?t|did not) "
         r"(\w+ ){0,2}(to )?(stop|slow down|clot|ease|let up)\b",
-        r"(do ?n ?t think|not sure|do ?n ?t know if) (\w+ ){0,3}(stopped|clotted)",
-        r"(is ?n ?t|is not|can ?t|cannot) (stopping|slowing down|clotting|stop|slow down|clot)",
-        r"refuses to (stop|clot|slow down)",
+        r"(do ?n ?t think|not sure|do ?n ?t know if) (\w+ ){0,3}(stopped|clotted|let up)\b",
+        r"\b(is ?n ?t|is not|was ?n ?t|was not) "
+        r"((really|even|yet|still) )?(stopping|slowing down|clotting|easing|letting up"
+        r"|stopped|slowed down|clotted|eased|let up"
+        r"|going to (stop|slow down|clot|ease|let up))\b",
+        r"\b(can ?t|cannot) (stop|slow down|clot|ease|let up)\b",
+        r"refuses to (stop|clot|slow down|ease|let up)\b",
         r"\b(not|is ?n ?t|is not|never) slowing\b",
         r"(bleeding|blood) (\w+ ){0,2}(getting|got|gets) (worse|heavier)",
         r"\b(never|not|has ?n ?t|did ?n ?t|has not|did not) (\w+ ){0,2}stopped\b",
-        r"(not|never) (stopping|slowing down|slowing|clotting|easing|letting up)",
-        r"(has ?n ?t|have ?n ?t|has not|have not) (stopped|slowed down|clotted|eased)",
-        r"still (has ?n ?t|have ?n ?t|has not|have not|is ?n ?t|not) (stopped|stopping|clotted)",
+        r"\b(not|never) (stopping|slowing down|slowing|clotting|easing|letting up)\b",
+        r"\b(has ?n ?t|have ?n ?t|had ?n ?t|has not|have not|had not|never|not) "
+        r"((yet|still|really|even|quite|ever) )?(seemed to |started to |begun to )?"
+        r"(stopped|slowed down|clotted|eased|let up)\b",
+        r"\bstill (has ?n ?t|have ?n ?t|had ?n ?t|has not|have not|had not|is ?n ?t|is not|not) "
+        r"((yet|really|even) )?(stopped|stopping|slowed down|slowing down|clotted|clotting"
+        r"|eased|easing|let up|letting up)\b",
         r"(keeps|keep|kept) (on )?(bleeding|pouring|gushing|flowing|oozing|coming|filling|soaking)",
         r"still (bleeding|pouring|gushing|flowing|oozing|coming|going)",
         r"(started |starts |begun )?bleeding (all over )?again",
