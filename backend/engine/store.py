@@ -354,6 +354,77 @@ def _patient_exists(conn: sqlite3.Connection, patient: NewPatient) -> bool:
     return row is not None
 
 
+def patient_exists(conn: sqlite3.Connection, patient: NewPatient) -> bool:
+    """True when an exact name + date-of-birth match already exists in `patients`."""
+    return _patient_exists(conn, patient)
+
+
+def get_patient(conn: sqlite3.Connection, patient_id: str) -> sqlite3.Row | None:
+    """Fetch a single patient row by id, or None."""
+    return conn.execute(
+        "SELECT * FROM patients WHERE patient_id = ?",
+        (patient_id,),
+    ).fetchone()
+
+
+def all_patients(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Return every patient's id, name parts and date of birth for lookup."""
+    return list(
+        conn.execute(
+            """
+            SELECT patient_id, first_name, last_name1, last_name2, dob
+            FROM patients
+            ORDER BY patient_id
+            """
+        ).fetchall()
+    )
+
+
+def booked_appointments(
+    conn: sqlite3.Connection,
+    patient_id: str,
+    *,
+    now: datetime,
+) -> list[sqlite3.Row]:
+    """Patient's booked appointments ending after `now`, earliest first, with practitioner name."""
+    _require_aware(now, "now")
+    return list(
+        conn.execute(
+            """
+            SELECT a.*, pr.name AS practitioner_name
+            FROM appointments a
+            JOIN practitioners pr ON pr.practitioner_id = a.practitioner_id
+            WHERE a.patient_id = ?
+              AND a.status = 'booked'
+              AND a.end_utc > ?
+            ORDER BY a.start_utc, a.appointment_id
+            """,
+            (patient_id, utc_text(now)),
+        ).fetchall()
+    )
+
+
+def get_appointment(conn: sqlite3.Connection, appointment_id: str) -> sqlite3.Row | None:
+    """Fetch one appointment row by id (with `practitioner_name`), or None."""
+    return conn.execute(
+        """
+        SELECT a.*, pr.name AS practitioner_name
+        FROM appointments a
+        LEFT JOIN practitioners pr ON pr.practitioner_id = a.practitioner_id
+        WHERE a.appointment_id = ?
+        """,
+        (appointment_id,),
+    ).fetchone()
+
+
+def practitioner_names(conn: sqlite3.Connection) -> dict[str, str]:
+    """Return a mapping of `practitioner_id` to display `name`."""
+    return {
+        str(row["practitioner_id"]): str(row["name"])
+        for row in conn.execute("SELECT practitioner_id, name FROM practitioners")
+    }
+
+
 def _register_details(patient_id: str, patient: NewPatient) -> str:
     payload = {
         "before": None,

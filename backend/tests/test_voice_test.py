@@ -7,6 +7,7 @@ import pytest
 
 from app import voice
 from app.session import CallSession
+from engine.slots import MADRID
 from scripts import call_costs
 
 
@@ -21,8 +22,8 @@ def test_session_logs_start_and_finishes_once(tmp_path):
     session.finish()
     session.finish()
     kinds = [e["kind"] for e in events(session)]
-    assert kinds == ["call_started", "transcript", "call_ended"]
-    assert events(session)[0]["now"] == now.isoformat()
+    assert kinds == ["call_started", "transcript", "outcome", "call_ended"]
+    assert events(session)[0]["now"] == now.astimezone(MADRID).isoformat()
 
 
 def test_unknown_voice_is_refused():
