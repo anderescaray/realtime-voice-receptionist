@@ -31,11 +31,295 @@ def test_unknown_voice_is_refused():
         voice.load("telepathy")
 
 
-async def test_openai_refuses_without_calling_a_provider(tmp_path):
+def test_openai_needs_its_key(tmp_path, monkeypatch):
+    from app import config
+    from app.voice import openai
+
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "")
+    with pytest.raises(RuntimeError, match="VOICE=openai needs OPENAI_API_KEY in .env"):
+        openai.make_llm(CallSession.start(calls_dir=tmp_path))
+
+
+def test_openai_make_llm_configures_service_without_connecting(tmp_path, monkeypatch):
+    from pipecat.services.openai.live.llm import OpenAILiveLLMService
+
+    from app import config
+    from app.voice import openai
+
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "sk-test-dummy")
+    monkeypatch.setattr(config, "OPENAI_LIVE_MODEL", "gpt-live-1")
+    monkeypatch.setattr(config, "OPENAI_VOICE", "cedar")
+
     session = CallSession.start(calls_dir=tmp_path)
-    with pytest.raises(NotImplementedError):
-        await voice.run_call(transport=None, session=session, voice="openai")  # type: ignore[arg-type]
-    assert events(session)[-1]["kind"] == "voice_unavailable"
+    llm = openai.make_llm(session)
+
+    assert isinstance(llm, OpenAILiveLLMService)
+    assert llm.api_key == "sk-test-dummy"
+    assert llm.base_url == "wss://api.openai.com/v1/live/sessions"
+    assert llm._settings.model == "gpt-live-1"
+    assert llm._settings.voice == "cedar"
+    assert llm._settings.store is False
+    assert llm._settings.system_instruction == session.instructions()
+    assert llm._delegation is None
+    assert llm._websocket is None
+    assert llm._receive_task is None
+
+
+async def test_openai_greeting_is_trailing_developer_message(tmp_path):
+    from pipecat.adapters.llm.services.open_ai_live_adapter import OpenAILiveLLMAdapter
+    from pipecat.services.openai.live.llm import _trailing_developer_text
+
+    from app.voice import openai
+
+    session = CallSession.start(calls_dir=tmp_path)
+    context = openai.make_context(session)
+    messages = context.get_messages()
+
+    assert messages
+    assert messages[-1]["role"] == "developer"
+    assert session.greeting in messages[-1]["content"]
+
+    params = await OpenAILiveLLMAdapter().get_llm_invocation_params(
+        context, system_instruction=session.instructions()
+    )
+    opening = _trailing_developer_text(params["input"])
+    assert opening is not None and session.greeting in opening
+    assert params["instructions"] == session.instructions()
+
+
+async def test_openai_usage_override_logs_live_seconds_and_skips_none(tmp_path, monkeypatch):
+    from pipecat.services.openai.live import events as live_events
+
+    from app import config
+    from app.voice import openai
+
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "sk-test-dummy")
+    monkeypatch.setattr(config, "OPENAI_LIVE_MODEL", "gpt-live-1")
+
+    session = CallSession.start(calls_dir=tmp_path)
+    llm = openai.make_llm(session)
+
+    await llm._report_usage(live_events.Usage(seconds=42.36))
+    await llm._report_usage(live_events.Usage(seconds=None))
+
+    usage_events = [e for e in events(session) if e["kind"] == "usage"]
+    assert len(usage_events) == 1
+    assert usage_events[0]["service"] == "s2s"
+    assert usage_events[0]["model"] == "gpt-live-1"
+    assert usage_events[0]["live_seconds"] == 42.4
+
+
+async def test_openai_user_aggregator_disables_interruptions_and_runs_vad_at_16k():
+    from pipecat.audio.vad.vad_analyzer import VADState
+    from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
+
+    from app.voice import openai
+
+    params = openai.make_user_aggregator_params()
+    assert isinstance(params.user_turn_strategies, ExternalUserTurnStrategies)
+    assert params.user_turn_strategies.enable_interruptions is False
+    assert params.vad_analyzer is not None
+
+    vad = params.vad_analyzer
+    try:
+        assert openai.IN_RATE == 16_000
+        vad.set_sample_rate(openai.IN_RATE)
+        # 40 ms of 16 kHz mono PCM16 silence analyzes cleanly.
+        silence = bytes(openai.IN_RATE * 2 * 40 // 1000)
+        assert await vad.analyze_audio(silence) == VADState.QUIET
+    finally:
+        await vad.cleanup()
+
+
+async def test_openai_pipeline_logs_latency_without_broadcasting_interruptions(tmp_path):
+    from pipecat.frames.frames import (
+        BotStartedSpeakingFrame,
+        EndFrame,
+        Frame,
+        InterruptionFrame,
+        ProposedUserStartedSpeakingFrame,
+        ProposedUserStoppedSpeakingFrame,
+        TranscriptionFrame,
+        UserStartedSpeakingFrame,
+        UserStoppedSpeakingFrame,
+        VADUserStartedSpeakingFrame,
+        VADUserStoppedSpeakingFrame,
+    )
+    from pipecat.pipeline.pipeline import Pipeline
+    from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+    from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+    from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+    from pipecat.workers.runner import WorkerRunner
+
+    from app.voice import common, openai
+
+    seen: list[Frame] = []
+
+    class Capture(FrameProcessor):
+        async def process_frame(self, frame: Frame, direction: FrameDirection):
+            await super().process_frame(frame, direction)
+            seen.append(frame)
+            await self.push_frame(frame, direction)
+
+    session = CallSession.start(calls_dir=tmp_path)
+    aggregators = LLMContextAggregatorPair(
+        openai.make_context(session), user_params=openai.make_user_aggregator_params()
+    )
+    worker = PipelineWorker(
+        Pipeline([aggregators.user(), Capture()]),
+        params=PipelineParams(
+            audio_in_sample_rate=openai.IN_RATE,
+            audio_out_sample_rate=openai.OUT_RATE,
+            enable_metrics=True,
+        ),
+        observers=[common.latency_observer(session)],
+        enable_rtvi=False,
+    )
+
+    @worker.event_handler("on_pipeline_started")
+    async def on_started(w, frame):
+        await w.queue_frames(
+            [
+                VADUserStartedSpeakingFrame(start_secs=0.2),
+                ProposedUserStartedSpeakingFrame(),
+                VADUserStoppedSpeakingFrame(stop_secs=0.2),
+                TranscriptionFrame("Hola", "", "2026-12-02T20:00:00Z"),
+                ProposedUserStoppedSpeakingFrame(),
+                BotStartedSpeakingFrame(),
+                EndFrame(),
+            ]
+        )
+
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    await runner.run()
+
+    assert any(isinstance(f, UserStartedSpeakingFrame) for f in seen)
+    assert any(isinstance(f, UserStoppedSpeakingFrame) for f in seen)
+    assert not any(isinstance(f, InterruptionFrame) for f in seen)
+    latency_events = [e for e in events(session) if e["kind"] == "latency"]
+    assert len(latency_events) == 1 and latency_events[0]["secs"] >= 0.0
+
+
+def test_cost_report_prices_openai_live_seconds_by_largest_value(tmp_path):
+    path = tmp_path / "openai-live.jsonl"
+    lines = [
+        {
+            "t": 0,
+            "kind": "voice_config",
+            "voice": "openai",
+            "s2s": "gpt-live-1",
+            "s2s_voice": "marin",
+        },
+        {"t": 10, "kind": "usage", "service": "s2s", "model": "gpt-live-1", "live_seconds": 10.0},
+        {"t": 40, "kind": "usage", "service": "s2s", "model": "gpt-live-1", "live_seconds": 40.0},
+        {"t": 90, "kind": "usage", "service": "s2s", "model": "gpt-live-1", "live_seconds": 90.0},
+        {"t": 90, "kind": "call_ended", "duration_secs": 90.0},
+    ]
+    path.write_text("\n".join(json.dumps(x) for x in lines))
+    r = call_costs.report(path)
+    assert r.label == "openai:gpt-live-1"
+    assert r.s2s_usd == pytest.approx(0.075)
+    assert r.usd == pytest.approx(0.075)
+    assert r.stt_usd == 0 and not r.unpriced
+
+
+def test_cost_report_handles_out_of_order_unknown_and_missing_live_usage(tmp_path):
+    # Out-of-order and repeated reports still price from the largest cumulative value.
+    unordered = tmp_path / "openai-unordered.jsonl"
+    unordered.write_text(
+        "\n".join(
+            json.dumps(x)
+            for x in [
+                {"t": 0, "kind": "voice_config", "voice": "openai", "s2s": "gpt-live-1"},
+                {
+                    "t": 50,
+                    "kind": "usage",
+                    "service": "s2s",
+                    "model": "gpt-live-1",
+                    "live_seconds": 90.0,
+                },
+                {
+                    "t": 60,
+                    "kind": "usage",
+                    "service": "s2s",
+                    "model": "gpt-live-1",
+                    "live_seconds": 40.0,
+                },
+                {
+                    "t": 90,
+                    "kind": "usage",
+                    "service": "s2s",
+                    "model": "gpt-live-1",
+                    "live_seconds": 90.0,
+                },
+                {"t": 90, "kind": "call_ended", "duration_secs": 90.0},
+            ]
+        )
+    )
+    assert call_costs.report(unordered).s2s_usd == pytest.approx(0.075)
+
+    # Unknown live model is flagged as unpriced.
+    unknown = tmp_path / "openai-unknown.jsonl"
+    unknown.write_text(
+        "\n".join(
+            json.dumps(x)
+            for x in [
+                {"t": 0, "kind": "voice_config", "voice": "openai", "s2s": "gpt-live-9"},
+                {
+                    "t": 30,
+                    "kind": "usage",
+                    "service": "s2s",
+                    "model": "gpt-live-9",
+                    "live_seconds": 30.0,
+                },
+                {"t": 30, "kind": "call_ended", "duration_secs": 30.0},
+            ]
+        )
+    )
+    r_unknown = call_costs.report(unknown)
+    assert r_unknown.unpriced == {"gpt-live-9"}
+    assert r_unknown.s2s_usd == 0.0
+
+    # A call that ends before any usage report is billed for its own length.
+    short = tmp_path / "openai-short.jsonl"
+    short.write_text(
+        "\n".join(
+            json.dumps(x)
+            for x in [
+                {"t": 0, "kind": "voice_config", "voice": "openai", "s2s": "gpt-live-1"},
+                {"t": 1, "kind": "call_ended", "duration_secs": 1.0},
+            ]
+        )
+    )
+    r_short = call_costs.report(short)
+    assert r_short.s2s_usd == pytest.approx(0.05 / 60) and not r_short.unpriced
+
+    # The last cumulative report lost at hang-up: the call's length is the floor.
+    lost = tmp_path / "openai-lost-report.jsonl"
+    lost.write_text(
+        "\n".join(
+            json.dumps(x)
+            for x in [
+                {"t": 0, "kind": "voice_config", "voice": "openai", "s2s": "gpt-live-1"},
+                {
+                    "t": 60,
+                    "kind": "usage",
+                    "service": "s2s",
+                    "model": "gpt-live-1",
+                    "live_seconds": 60.0,
+                },
+                {"t": 84, "kind": "call_ended", "duration_secs": 84.0},
+            ]
+        )
+    )
+    assert call_costs.report(lost).s2s_usd == pytest.approx(84 / 60 * 0.05)
+
+
+def test_voice_bench_expected_usd_for_openai():
+    from scripts import voice_bench
+
+    assert voice_bench.EXPECTED_USD_PER_CALL["openai"] == pytest.approx(0.075)
 
 
 def test_cost_report_prices_stt_by_minute_and_llm_by_token(tmp_path):

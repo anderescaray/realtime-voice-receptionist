@@ -30,6 +30,10 @@ KOKORO_VOICE = os.getenv("KOKORO_VOICE", "ef_dora")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-live")
 GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Kore")
 
+# Speech-to-speech, option A2 (OpenAI Live API).
+OPENAI_LIVE_MODEL = os.getenv("OPENAI_LIVE_MODEL", "gpt-live-1")
+OPENAI_VOICE = os.getenv("OPENAI_VOICE", "marin")
+
 # One JSONL file per call.
 CALLS_DIR = Path(os.getenv("CALLS_DIR", str(ROOT / "data" / "calls")))
 
