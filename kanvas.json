@@ -279,7 +279,7 @@
     {
       "id": "EN-04",
       "title": "Tools and call session",
-      "state": "todo",
+      "state": "done",
       "group": "EN",
       "deps": ["EN-02", "EN-03"],
       "at": "2026-11-03T20:43:34Z",
@@ -295,13 +295,58 @@
           "at": "2026-11-08T15:45:24Z",
           "by": "foundation",
           "text": "Contract requirements (FD-02): D14 (§5.2, §7.7): echo transcripts never count as a reply or a 'no' and don't update last_caller_text. D15 (§5.11): confirm_pending waits up to 1.0 s for a newer caller transcript. D16 (§5.3, §5.4, §5.10): find_patient returns data only for the one date-of-birth match, max 3 failed attempts, name folding in app/names.py with the listed test pairs. D17 (§5.12): read-back check in app/readback.py, logs only, with parser tests. D19 (§5.9): second 'no' discards the change, with tests."
+        },
+        {
+          "at": "2026-12-02T17:29:31Z",
+          "by": "engine",
+          "text": "Plan: three Neon (xhigh) worker jobs in order: (1) pure modules app/negatives.py, app/names.py, app/spoken.py, app/readback.py with the §5.9/§5.10/§5.12 tests; (2) CallSession in Madrid zone with §5.2 state, staging over engine/store.py, confirm (wait §5.11, said-no D19, read-back D17), emergency playback counting (D21), finish() with outcome, flags and derived reason (§5.7), tests/test_no_wall_clock.py; (3) app/tools.py: flat specs, tools_for_session, call_tool that never raises, every refusal in §5.3, tests over a seeded tmp DB with ids found by query (no seed ids, survives EN-05). Then my review, Claude opus review, commit."
+        },
+        {
+          "at": "2026-12-02T18:50:40Z",
+          "by": "claude-opus-reviewer",
+          "text": "Review round 1, model: Claude opus (Agent subagent, clean copy + diff). CHANGES REQUESTED: 1 BLOCKING (a failed emergency clip used up the playback budget, so a later triage/escalate trigger never played it; §6.2, §1.2) + 10 MINOR. Fixed by orchestrator with tests: blocker; voice_error from a failed clip no longer derives technical_failure; confirm compares operation_key (and uses the extended register_book) after the wait; a newer non-negative turn resets the said-no run; read-back accepts end times (and the old end of a move); call_tool logging inside the never-raise guard; test name-clash precondition; dropped order-dependent assertion; test for a 'no' arriving during the wait. Left for the human: re-check of the slot inside the write transaction (§5.3 wording) and second-surname narrowing vs §5.10 'extra spoken words are ignored'."
+        },
+        {
+          "at": "2026-12-02T18:55:40Z",
+          "by": "claude-opus-reviewer",
+          "text": "Review round 2, model: Claude opus (Agent subagent, scoped to round-1 fixes). CHANGES REQUESTED: 1 BLOCKING (fix 6 regression: with end/old times allowed, a read-back naming only the end time or the move's old time next to the change's date passed silently; §5.12) + 3 MINOR. Fixed by orchestrator: such a read-back is now 'wrong' (without the change's date it stays 'missing'), with book and move tests; test that call_tool never raises when the log can't be written; the two wait tests made deterministic (long wait woken by the transcript; extension done inside the busy scope); seeded-name guard covers expected-miss lookups and the second surname."
+        },
+        {
+          "at": "2026-12-02T18:56:32Z",
+          "by": "claude-opus-reviewer",
+          "text": "Review round 3, model: Claude opus (Agent subagent, scoped to round-2 fixes). APPROVE. 2 MINOR left as follow-up, label only (both cases still flagged): a same-weekday move naming only the old appointment is labelled 'wrong' instead of 'missing'; a booking read back with only the end time and no date is 'missing' instead of 'wrong'. Fix idea: pass the move's old moments separately from end times to check_readback."
+        },
+        {
+          "at": "2026-12-02T18:57:34Z",
+          "by": "engine",
+          "text": "Contract notes (EN-04, affects voice/console/evals): (1) ADDITIVE, human-approved: new event kind tool_error {id, name, error}; an unexpected exception inside a tool returns store_unavailable. (2) ADDITIVE, human-approved: find_patient that identifies a different patient while a change is pending returns the match with acting_for_unchanged: true and leaves identified unchanged. (3) NEEDS HUMAN APPROVAL (rename): §8 readback_mismatch lists the field 'kind' (wrong|missing), which collides with the event's own 'kind'; logged as 'mismatch' for now. Console only reads the event kind. (4) OPEN for human: find_patient narrows same-dob namesakes by a spoken second surname (as ask_second_surname implies), vs §5.10 'Extra spoken words ... are ignored'. (5) OPEN for human: confirm_pending relies on the stage-time check_slot plus the DB overlap trigger; hours/absences/closures are not re-checked inside the write transaction (§5.3 'Re-check on save'). (6) Additive: tool results carry spoken times with a part of day ('de la mañana'); outcome/staged details as in §8."
+        },
+        {
+          "at": "2026-12-02T18:57:34Z",
+          "by": "engine",
+          "text": "Built on feat/en-04-tools-session, commit eb6ec65 (not pushed, no PR), rebased on EN-05 (#17). app/tools.py: 14 tools, never raise, all §5.4 codes; app/session.py: call clock in Madrid, staging with operation keys, confirm_pending (1 s reply wait, echo excluded, D19 two-no discard, race discards, read-back log), emergency at most twice (D21), finish() outcome with flags and derived reason (§5.7); app/negatives.py, names.py, spoken.py, readback.py; tests/test_no_wall_clock.py. make verify: 1118 passed. Workers: gemini-4-neon-xhigh, 3 jobs, 1 run each. Review: Claude opus, 3 rounds (r1: 1 blocker + 10 minors, r2: 1 blocker + 3 minors, all fixed; r3 APPROVE, 2 label-only minors left). Shared files touched: backend/app/config.py (settings), backend/engine/store.py (read helpers), backend/tests/test_voice_test.py (outcome event, Madrid clock). Check: contract notes above, items 3-5 need a decision."
+        },
+        {
+          "at": "2026-12-02T20:16:47Z",
+          "by": "claude-opus-reviewer",
+          "text": "Scoped review of the re-check on save (human decision 2), model: Claude opus (Agent subagent, 2 rounds). Round 1 APPROVE with 5 minors, all fixed with tests: save's same_day_urgent now uses the call clock at confirmation; engine codes outside the contract list map to slot_taken; the clock is read after the write lock; move/cancel refuse appointment_started when the appointment began meanwhile; added tests for move-after-clock-moves, treatment_mismatch, passed same-day urgency (too_soon) and the after-midnight same_day_urgent flag. Round 2 APPROVE; 1 minor (contract overstated 'same clock reading'), contract reworded."
+        },
+        {
+          "at": "2026-12-02T20:16:47Z",
+          "by": "engine",
+          "text": "Contract notes, human decisions applied in commit 20010a9: (1) APPROVED rename: readback_mismatch field is 'mismatch' (wrong|missing), §8 and §5.12 updated. (2) APPROVED: confirm_pending re-checks inside the write transaction on the call clock (check_slot for book/register_book/move: passed, same_day, too_soon, hours, absences, closures, bookings, patient diary; appointment_started for move/cancel); new confirm_pending refusals same_day, too_soon, treatment_mismatch, appointment_started, all discard with by 'race'; §5.3 updated. store.save() gains an optional recheck callable. (3) APPROVED: §5.10 extra spoken words ignored except the second surname that narrows same-name same-dob matches (ask_second_surname). make verify: 1134 passed."
+        },
+        {
+          "at": "2026-12-02T20:16:47Z",
+          "by": "engine",
+          "text": "Follow-up (read-back labelling, from review round 3; both cases are still flagged, only the label differs): (a) a move on the same weekday whose read-back names only the old appointment is labelled 'wrong' instead of 'missing'; (b) a booking read back with only the end time and no date is labelled 'missing' instead of 'wrong'. Fix idea: pass the move's old moments to check_readback separately from the end times."
         }
       ]
     },
     {
       "id": "VO-01",
       "title": "Per-call prompt",
-      "state": "review",
+      "state": "done",
       "group": "VO",
       "deps": ["FD-02"],
       "at": "2026-11-03T20:43:34Z",
@@ -700,18 +745,30 @@
     },
     {
       "id": "VO-05",
-      "title": "Measure GPT-Live-1 (A2) and make the final voice decision",
+      "title": "A2 brain hand-off and the final voice decision",
       "state": "proposed",
       "group": "VO",
-      "deps": ["VO-02"],
+      "deps": ["VO-02", "VO-08"],
       "at": "2026-11-08T11:56:38Z",
       "by": "foundation",
-      "desc": "Once the brain and tools work, run voice_bench.py against GPT-Live-1 (A2), capped at 5 USD of spend, and compare it with Gemini (A1) and the cascade (B) on heard latency, greeting time, replies over 3 s, overlap rate and USD per minute. Done when the numbers are on the board and the primary and fallback voice layers are decided (today: Gemini primary, cascade fallback, provisional)."
+      "desc": "Part 2 of A2, after VO-02 (part 1, the voice-only layer and its bench, is VO-08). Connect the openai voice layer to the brain (client delegation to our tools), then compare A2 with Gemini (A1) and the cascade (B) under the same conditions on heard latency, greeting time, replies over 3 s, overlap rate and USD per minute. Done when the numbers are on the board and the primary and fallback voice layers are decided.",
+      "notes": [
+        {
+          "at": "2026-12-02T17:45:41Z",
+          "by": "voice",
+          "text": "Split by the human on 2026-12-02: part 1 is VO-08 (now, voice only), part 2 stays here (after VO-02)."
+        },
+        {
+          "at": "2026-12-02T20:23:27Z",
+          "by": "voice",
+          "text": "From the VO-08 review: call_costs prices live_seconds as the largest value per model per call, floored at the call's length. That assumes one live session per call. When provider-error recovery or reconnect lands, log a session id with live_seconds and sum the largest per session (and update contracts §8 'readers take the largest')."
+        }
+      ]
     },
     {
       "id": "VO-06",
       "title": "Report overlap rate next to latency; investigate overlaps and barge-in",
-      "state": "doing",
+      "state": "review",
       "group": "VO",
       "at": "2026-11-08T11:56:38Z",
       "by": "foundation",
@@ -751,6 +808,16 @@
           "at": "2026-11-17T19:36:14Z",
           "by": "voice",
           "text": "Correction to the previous note, step (3): the doc is written by Claude (the orchestrator), so its independent review is Argon via agy (read-only), not a Claude subagent."
+        },
+        {
+          "at": "2026-12-02T18:45:01Z",
+          "by": "gemini-4-neon-high-reviewer",
+          "text": "Independent review of docs/overlap-and-barge-in.md (Claude's text) by gemini-4-neon-high via agy, read-only on a clean git-archive copy + diff + the four call logs. First run produced no answer (headless mode denied a shell command); re-run with 'do not run any shell commands' in the prompt. Round 1: 4 blocking, 7 minor; fixed 3 blocking (call 4 overlap re-diagnosed from timestamps, cut-off turns at hang-up, bench comparison no longer claimed meaningful) and all minors; rejected 1 (A2 row should say VO-05: VO-08 now exists, wording chosen by the human). Round 2: 3 blocking, 2 minor; fixed all blocking (local VAD vs Gemini turn detection, call 2 ends cleanly, recorder cannot split Gemini's pipeline stage) and 1 minor; kept the '32 greetings' sentence (older text, counts all Gemini logs). Round 3: VERDICT: APPROVE; applied the echo wording nit; not changed: formatSummary(kind='server') does not force overlap to '-' in turns.js (unexercised, page only uses 'heard')."
+        },
+        {
+          "at": "2026-12-02T18:45:01Z",
+          "by": "voice",
+          "text": "Overlap rate reported beside p50/p90 everywhere in the contracts §13 format: bench (per call and run), bench_report over old logs, call_costs, and the browser page (which also posts overlapped and unanswered turns, §8 additive). FD-01 figures republished in §13 format (contracts §3.1, approved earlier). Write-up docs/overlap-and-barge-in.md: bench overlaps are mostly Gemini answers resuming after a 1.5-3 s mid-answer stall that the bench's 1.5 s end-of-answer rule mistakes for the end; browser test (4 Gemini calls, 2 speakers + 2 headphones, 2026-12-02): heard p50 1350 / p90 1882 ms (n = 13 answered, overlap 7%, 0 unanswered), no echo seen on speakers, barge-in stops the agent, one 5.6 s turn (5.3 s at the server). Proposed fix: longer bench end-of-answer wait plus a mid-answer gap metric, server-side measurement with the recorder (VO-04), no echo change now, slow turns flagged and checked on VO-04's timeline. A2 not built: built and measured in VO-08. Code by composer-2.5, reviewed by Claude sonnet (APPROVE); doc by Claude, reviewed by gemini-4-neon-high (3 rounds, APPROVE). Commits on feat/vo-06-overlap-rate, rebased on origin/main, not pushed. Shared files touched: contracts.md (§3.1 figures, §8 heard events)."
         }
       ]
     },
@@ -766,7 +833,7 @@
     {
       "id": "EN-05",
       "title": "Studio patients guaranteed by the seed",
-      "state": "proposed",
+      "state": "done",
       "group": "EN",
       "deps": ["EN-01"],
       "at": "2026-11-17T18:38:31Z",
@@ -782,6 +849,83 @@
           "at": "2026-11-18T19:00:29Z",
           "by": "console",
           "text": "ID mapping used by the EV-01 eval scenarios (backend/evals/scenarios/*.yaml); please implement exactly this so the scenarios keep pointing at the same rows. Practitioners: dent_1 -> d_iglesias (Dra. Carmen Iglesias Roldán), dent_2 -> d_moya (Dr. Javier Moya Navarro), dent_3 -> d_ferrer (Dra. Lucía Ferrer Castillo), dent_4 -> d_pena (Dr. Andrés Peña Salazar), hyg_1 -> d_torres (Elena Torres Vidal); rule: d_ + first surname, lowercased, accents stripped. Patients: pNNNN -> p_NNNN, same 4 digits (p0097 -> p_0097). Appointments: aNNNNN -> a_ + the same digits left-padded with zeros to 8 (a00648 -> a_00000648), so seeded rows stay valid hex and keep their number. Also keep meta.fixtures (namesakes p0296/p0297 'María García López', fully_booked dent_1 on anchor+2) stable: book_known-es-02, adversarial-es-02 and book_known-es-03 rely on them. tests/test_eval_scenarios.py maps new ids to old only when the new id is missing, so it passes before and after the migration. The seed already has two patients with the same name, so no seed change is needed for EV-01."
+        },
+        {
+          "at": "2026-12-02T17:30:22Z",
+          "by": "console",
+          "text": "Plan: seed ids to contracts §5.1 (p_NNNN, d_<surname>, a_+8 digits) per the EV-01 mapping; reserve p_0097/p_0181/p_0042/p_0157 with fixed name+dob; top up a booked appointment >= anchor+7 only when missing (default anchor unchanged, so EV-01 ids hold); validate.py checks the guarantee; tests over default, DST (Mar/Oct 2027) and Christmas anchors; drop the old-id shim in test_eval_scenarios; update old-id tests; STUDIO_PATIENTS keys to p_ ids plus a Python test reading the .ts. Worker gemini-4-neon-xhigh, review Claude opus."
+        },
+        {
+          "at": "2026-12-02T17:50:53Z",
+          "by": "claude-opus-reviewer",
+          "text": "Review round 1 by Claude opus (subagent, clean git archive copy + diff): APPROVE, no blockers. Minors: (1) top-up can exceed the generator's 3-future-appointment cap -> documented in the docstring; (2) a random patient could collide with a reserved name+dob under another seed -> accepted, validate.py fails the build loudly; (3) fully_booked_day=None means 'recompute' -> accepted, the only caller passes the fixture; (4) DST tests cover the weeks after the change, not the Sunday itself -> comment added; (5) determinism tested in-process only -> accepted, code iterates sorted sequences only."
+        },
+        {
+          "at": "2026-12-02T17:50:53Z",
+          "by": "console",
+          "text": "Seed now writes contracts §5.1 ids (p_NNNN, d_iglesias/d_moya/d_ferrer/d_pena/d_torres, a_ + 8 digits) per the EV-01 mapping. The default DB (anchor 2026-11-16) is row-for-row identical to main apart from id spelling (checked by building both). seed/studio.py reserves p_0097/p_0181/p_0042/p_0157 with fixed name+dob (RNG draws unchanged). ensure_reserved_appointments adds a booked non-urgency appointment >= anchor+7 only when missing (it fires on 2027-03-22 and 2027-12-13), and validate.py checks id formats, the reserved details, namesakes and the guarantee. New tests/test_studio_patients.py covers 7 anchors including Christmas and both 2027 DST changes, plus patients.ts vs seed parity read as text. The old-id shim was removed from test_eval_scenarios.py, and the old ids in the engine/store tests were renamed. make verify: 373 passed; frontend build+test green. Shared files touched: frontend/src/studio/patients.ts and cards.ts (keys p_0097 etc.), backend/evals/README.md. Worker gemini-4-neon-xhigh, 1 round; review Claude opus, 1 round, APPROVE. Branch feat/en-05-studio-patients, not pushed."
+        }
+      ]
+    },
+    {
+      "id": "VO-08",
+      "title": "A2 voice layer (gpt-live-1), voice only, and bench",
+      "state": "doing",
+      "group": "VO",
+      "at": "2026-12-02T17:45:35Z",
+      "by": "voice",
+      "desc": "Build app/voice/openai.py on OpenAI's Live endpoint (gpt-live-1, v1/live/sessions) with Pipecat's OpenAILiveLLMService, voice only: no brain hand-off (delegation declined), same contract as the Gemini layer (greeting, per-call prompt, transcripts, latency and usage events). Offline tests only. Then one browser call by the human, and a voice_bench run of 30 calls capped at --max-usd 2.5, figures in the contracts §13 format with any difference in conditions from FD-01 (A1 and B) stated next to them; A2 figures noted on VO-05. contracts.md: the openai row changes from 'slot only, measured in VO-05' to voice-only here, brain hand-off and the final comparison in VO-05. Cascade stays as the fallback; no code is removed. Done when A2 works end to end in the browser and its bench figures are on the board. A possible §14 decision (A2 primary if at least as good as A1) is prepared as a separate commit and applied only after the human has seen the numbers.",
+      "notes": [
+        {
+          "at": "2026-12-02T18:46:27Z",
+          "by": "voice",
+          "text": "Plan: branch feat/vo-08-a2-voice-layer stacked on feat/vo-06-overlap-rate (the bench needs VO-06's overlap reporting; rebase on main once VO-06 merges). A Neon worker (gemini-4-neon-xhigh) builds app/voice/openai.py on Pipecat 1.15.0's OpenAILiveLLMService (gpt-live-1, v1/live/sessions, store=False, delegation=None so the model's hand-offs are declined, ExternalUserTurnStrategies(enable_interruptions=False) so the model handles barge-in, the greeting opens the call as a trailing developer message), logs the cumulative live audio seconds as a usage event, prices them in call_costs at USD 0.05/min (dated 2026-12-02) and gives the bench an expected cost of ~USD 0.075/call. Offline tests only. Claude reviews, then an independent fresh Claude subagent (opus). contracts.md: openai row and the additive s2s usage field, by the orchestrator. Then one browser call by the human, then voice_bench --calls 30 --max-usd 2.5 through a key-sourcing script in ~/lanes/voice, figures in §13 format with the differences in conditions from FD-01 stated, noted on VO-08 and VO-05. The §14 decision (A2 primary if at least as good as A1) goes in a separate commit, applied only after the human has seen the numbers."
+        },
+        {
+          "at": "2026-12-02T20:23:26Z",
+          "by": "claude-opus-reviewer",
+          "text": "Independent review (fresh Claude subagent, model opus, read-only on a clean git-archive copy + diff + the relevant Pipecat 1.15.0 sources; code by gemini-4-neon-xhigh with orchestrator changes: 16 kHz input with stock Silero instead of a resampling VAD subclass, global price date kept, call-length floor on live pricing). Focus barge-in and greeting. Round 1: 0 blocking, 5 minor. Verified: no InterruptionFrame broadcast, local VAD cannot cut the model, output paced in real time so nothing to flush, one latency per turn, 16->24 kHz resampling, instructions reach session.start, greeting cue removed from history and sent as the opening, cost floor covers the report lost at hang-up, bench cap works. Fixed 4 minors: interrupted not reported for openai (docstring + contracts §8), greeting may be paraphrased (docstring; check in the browser call), per-minute price date printed, session.start test added. Deferred 1 to VO-05: largest live_seconds per model assumes one session per call; once reconnect lands, log a session id and sum per session. VERDICT: APPROVE."
+        }
+      ]
+    },
+    {
+      "id": "VO-09",
+      "title": "VO-01 leftovers",
+      "state": "done",
+      "group": "VO",
+      "at": "2026-12-02T18:26:50Z",
+      "by": "console",
+      "desc": "Two follow-ups from VO-01 (PR #13, merged).\n\n(1) Red-flag recall gap in backend/app/redflags.py: Spanish perfect and preterite forms of \"not stopped\" with a negation do not fire, e.g. \"no se le ha parado el sangrado\", \"no se ha parado el sangrado\", \"el sangrado no se ha parado\" (also \"no se le ha cortado / detenido el sangrado\", \"no se le detuvo el sangrado\", \"no se me frenó la sangre\"). \"no se le paró el sangrado\" and \"el sangrado no para\" already fire. Failing tests first; widen the bleeding patterns without adding negation logic (D2: false alarms are accepted). Check the English equivalents too (\"the bleeding hasn't let up\" misses today; \"the bleeding hasn't stopped\" fires). Rerun the tuning set, then the holdout once at the end (never used for tuning) and report both against the VO-01 figures.\n\n(2) message_taken: when a message was taken with take_message and nothing was saved, the reason recorded with record_no_action is message_taken, which wins over out_of_scope, not_identified, info_only and no_suitable_slot (contracts §5.7 fallback order; technical_failure and emergency_referred still come first). Brain prompt rule plus a prompt test; the eval scenarios message-en-01 and message-es-01 expect it.\n\nDelicate: Neon xhigh writes, an opus subagent reviews; the human reviews redflags.py by hand before merging.",
+      "notes": [
+        {
+          "at": "2026-12-02T18:29:33Z",
+          "by": "console",
+          "text": "Plan: holdout moved out of the worktree for the worker run (sha256 in lane folder). Worker gemini-4-neon-xhigh: failing tests first for the 13 Spanish perfect/preterite 'not stopped' misses + 'the bleeding hasn't let up', widen positive bleeding patterns only (no negation logic, D2), add them and affirmative near-misses to tuning.yaml; brain prompt rule: message_taken wins over out_of_scope/not_identified/info_only/no_suitable_slot, not over technical_failure/emergency_referred (§5.7), with a prompt test. Then tuning rerun, holdout restored and measured once, review by Claude opus subagent."
+        },
+        {
+          "at": "2026-12-02T19:05:57Z",
+          "by": "claude-opus-reviewer",
+          "text": "Reviews by Claude opus subagents (clean copy without holdout + diff). R1: CHANGES REQUESTED, 2 BLOCKING (lost recall: stacked clitics 'no se me le para la sangre'; 'the bleeding isn't stopped yet') + 5 MINOR (new FA 'no sé, para el jueves'; 'No, se ha parado' FA accepted under D2 and listed in README; vacuous boundary tests; rule 9 missing caller_declined/hung_up; weak precedence test): all fixed by worker round 2. R2: fixes OK; 1 BLOCKING (lost recall 'no ha dejado del todo de sangrar') + 1 MINOR (FA 'no, corto la llamada'): fixed by worker round 3. R3: CHANGES REQUESTED, 2 BLOCKING claimed: (a) 'todavía no se ha cortado nada' / 'aún no corta nada' lost vs main: CONFIRMED (caused by 'nada' in the new cortar lookahead); (b) 'no ha dejado desde ayer de sangrar' lost: NOT reproduced, still fires on the branch. Review rounds exhausted; asking the human."
+        },
+        {
+          "at": "2026-12-02T19:06:00Z",
+          "by": "console",
+          "text": "Question: Review rounds exhausted with one confirmed blocker ('todavía no se ha cortado nada' lost vs main); how to fix and re-check? (asked in the conversation)"
+        },
+        {
+          "at": "2026-12-02T20:05:31Z",
+          "by": "console",
+          "text": "User decision: option 2. Drop 'nada' from the cortar lookahead, no new special case (a safety detector must not grow to cut false alarms). Add both regressed sentences as tests, list 'el dentista no me ha cortado nada' as an accepted false alarm in the README, scoped read-only Neon review, then holdout once and finish."
+        },
+        {
+          "at": "2026-12-02T20:09:05Z",
+          "by": "gemini-4-neon-high-reviewer",
+          "text": "Model gemini-4-neon-high (agy --mode plan, read-only). Scoped round 4 on the Claude-written fix (drop 'nada' from the cortar lookahead, 2 red tests/tuning items, README false alarm): 0 BLOCKING, 0 MINOR. VERDICT: APPROVED."
+        },
+        {
+          "at": "2026-12-02T20:09:36Z",
+          "by": "console",
+          "text": "Done on feat/vo-09-vo01-leftovers (e1ea178 + 3bb4f9f, not pushed). Tuning 191/191, 0/108 false alarms (main 164/164, 0/94). Holdout measured once: 64/64, 2/76, same as VO-01. make verify 874 passed. Accepted false alarms in the README: 'No, se ha parado', 'el dentista no me ha cortado nada'. PR body in the lane folder. Owner reviews redflags.py by hand before merge."
         }
       ]
     }
