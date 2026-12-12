@@ -1,3 +1,4 @@
+import { mountChallenge } from "../../../backend/app/static/turnstile.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Lang, MessageKey } from "../i18n";
 import { reviewDaysFromEnv, t } from "../i18n";
@@ -19,6 +20,7 @@ type CallPanelProps = {
 function statusKey(phase: CallPhase, detail?: string): MessageKey {
   if (phase === "error") {
     if (detail === "mic-denied") return "callStatusMicDenied";
+    if (detail === "daily-limit") return "callStatusDailyLimit";
     if (detail === "server-error") return "callStatusServerError";
     return "callStatusConnectionFailed";
   }
@@ -146,10 +148,27 @@ export function CallPanel({
     return () => clearInterval(id);
   }, [phase]);
 
+  const inCall = phase === "live" || phase === "connecting" || phase === "requesting-mic";
+  const challenge = useRef<HTMLDivElement>(null);
+  const [proof, setProof] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setProof(null);
+    setFailed(false);
+    if (inCall) return;
+    return mountChallenge(challenge.current!, lang, (token) => {
+      setProof(token);
+      setFailed(false);
+    }, () => {
+      setProof(null);
+      setFailed(true);
+    });
+  }, [inCall, lang]);
+
   const retention = retentionLine(lang, reviewDays);
 
   const startCall = async () => {
-    if (!understood || !hasMedia || phase === "live" || phase === "connecting" || phase === "requesting-mic") {
+    if (proof === null || !understood || !hasMedia || phase === "live" || phase === "connecting" || phase === "requesting-mic") {
       return;
     }
     hangUp();
@@ -167,6 +186,7 @@ export function CallPanel({
 
     await startVoiceCall({
       language: lang,
+      turnstileToken: proof,
       deps: {
         getUserMedia: (c) => navigator.mediaDevices.getUserMedia(c),
         RTCPeerConnection: window.RTCPeerConnection,
@@ -220,8 +240,7 @@ export function CallPanel({
       .catch(() => {}); // still blocked: the button stays
   };
 
-  const inCall = phase === "live" || phase === "connecting" || phase === "requesting-mic";
-  const talkEnabled = understood && hasMedia && !inCall;
+  const talkEnabled = proof !== null && understood && hasMedia && !inCall;
   const showHangUp = inCall;
 
   const statusText = t(lang, statusKey(phase, statusDetail));
@@ -275,6 +294,8 @@ export function CallPanel({
         </p>
       ) : null}
 
+      <div ref={challenge} />
+      {failed && <p role="alert">{t(lang, "callVerificationFailed")}</p>}
       <div className="call-panel__actions">
         <button
           type="button"
