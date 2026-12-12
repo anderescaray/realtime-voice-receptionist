@@ -57,15 +57,14 @@ class Transcripts(BaseObserver):
         if isinstance(frame, TranscriptionFrame):
             if not frame.text.strip():
                 return
-            # Only cascade STT finals can lag behind a newer speech segment.
+            # OpenAI and cascade finals can lag behind a newer speech segment.
             # Gemini streams fragments of the current turn even when an earlier
             # VAD segment (for example a cough) never produced text.
-            turn = self.turn
-            if self.session.voice == "cascade" and self.open_segments:
-                turn = self.open_segments[0]
             if self.session.voice != "gemini":
+                turn = self.open_segments[0] if self.open_segments else self.turn
                 await self.caller(turn, frame.text, frame.language, now)
             elif data.direction == FrameDirection.UPSTREAM:
+                turn = self.turn
                 turn.fragments.append(frame.text.strip())
                 turn.last_fragment = now
                 if turn.timer:

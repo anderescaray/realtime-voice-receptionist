@@ -288,8 +288,12 @@ async def test_split_red_flag(tmp_path):
     await obs.close()
 
 
-async def test_late_final_matches_oldest_open_segment(tmp_path):
-    session = make_session(tmp_path, voice="cascade")
+@pytest.mark.parametrize(
+    "voice,direction",
+    [("cascade", FrameDirection.DOWNSTREAM), ("openai", FrameDirection.UPSTREAM)],
+)
+async def test_late_final_matches_oldest_open_segment(tmp_path, voice, direction):
+    session = make_session(tmp_path, voice=voice)
     obs, send = observer(session)
     await send(1, BotStartedSpeakingFrame())
     obs.agent_said(SimpleNamespace(content="lunes por la tarde", interrupted=False))
@@ -298,7 +302,7 @@ async def test_late_final_matches_oldest_open_segment(tmp_path):
     old = obs.turn
     await send(3.1, BotStoppedSpeakingFrame())
     await send(4, VADUserStartedSpeakingFrame())
-    await send(4.5, TranscriptionFrame("lunes por la tarde", "", ""))
+    await send(4.5, TranscriptionFrame("lunes por la tarde", "", ""), direction)
     assert old.timer.cancelled()
     assert read_events(session)[-1]["speech"] == [2, 3]
     assert read_events(session)[-1]["echo"]
