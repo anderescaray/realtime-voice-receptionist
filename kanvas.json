@@ -403,7 +403,7 @@
     {
       "id": "VO-02",
       "title": "Voice layers and brain hand-off",
-      "state": "proposed",
+      "state": "review",
       "group": "VO",
       "deps": ["VO-01", "EN-04"],
       "at": "2026-11-03T20:43:34Z",
@@ -424,6 +424,46 @@
           "at": "2026-11-17T18:38:23Z",
           "by": "console",
           "text": "Contract change (CO-03, approved by the human, additive): contracts.md §3.3 now says the browser page sends its language in the /api/offer body as request_data: {\"language\": \"es\"|\"en\"} (inside request_data because SmallWebRTCRequest.from_dict refuses unknown top-level keys). The call server should read it at call start and pass it to CallSession.start as the starting language; missing or unknown -> es. Today server.py ignores it. Branch feat/co-03-studio-landing."
+        },
+        {
+          "at": "2026-12-12T22:28:44Z",
+          "by": "claude-code",
+          "text": "Plan: branch feat/vo-02-voice-brain stacked on VO-08 (draft PR #23). A Codex worker (gpt-6.3-astra, low effort) in the voice worktree builds: app/brain.py (ask_clinic tool loop, §4.1), ask_clinic on the Gemini layer, clinic tools on the cascade with the same prompt and tools (§4.3), echo check (§7.7), red-flag matcher on caller transcripts, transcript_missing and transcript-timing logging (§5.11), language from the page (CO-03), VOICE checked at start-up, voice_set in voice_config, and a busy() scope in a CallControl skeleton (play/nudge/end and the silence guard stay in VO-03). OpenAI's hand-off stays in VO-05. Offline tests only (VOICE=none, fake brain and model). Independent review by a fresh Claude subagent (opus). Browser booking with each real option is left for the human."
+        },
+        {
+          "at": "2026-12-12T22:30:03Z",
+          "by": "claude-code",
+          "text": "Shared interface (additive, VO-02 and EV-02): app/brain.py exposes Brain(session, *, llm=None) with async ask(request, language) -> {\"say\", \"phrase\"} plus \"error\" on failure (§4.1). VO-02 builds it; the EV-02 runner codes against the same signature through a factory, so the text evals run the exact brain the ask_clinic hand-off uses. VO-05 reuses the ask_clinic handler in app/voice/common.py."
+        },
+        {
+          "at": "2026-12-12T22:31:39Z",
+          "by": "claude-code",
+          "text": "Proposed to the human (not built, waiting for an answer): (1) on hang-up, wait for an open brain or tool scope to end, capped at BRAIN_TIMEOUT_SECS, before run_call returns, so a 'yes, book it, bye' isn't lost; changes contracts §3.2 item 8. (2) VO-03: a hold line from the voice ('one moment') with no ask_clinic within ~2 s gets a bounded nudge instead of waiting for still_there at 10 s."
+        },
+        {
+          "at": "2026-12-12T22:46:33Z",
+          "by": "claude-reviewer",
+          "text": "Review round 1 (fresh Claude subagent, opus, clean git-archive copy + diff): 4 blocking, 9 minor. Blocking: (1) stateless red-flag matcher instead of the per-call tracker, so split red flags are missed; (2) the brain's capped turn would be rejected by the API (tool blocks with no tools); (3) caller speech cancelled ask_clinic mid tool loop, losing what the brain staged; (4) Gemini's sentence-by-sentence transcripts made 'No. Mejor el jueves.' read as 'Mejor el jueves.' for the negative check. Minor taken: OpenAI keeps its voice-only prompt until VO-05, no greeting conflict before the clips exist, late transcripts matched to the right speech segment, tool call ids passed through, full tool schema in the cascade, partial history kept on brain errors, more tests. Checks: make verify 1297 pytest + 16 node pass, no network in tests. VERDICT: CHANGES REQUESTED (sent back to the same Codex worker)."
+        },
+        {
+          "at": "2026-12-12T22:56:56Z",
+          "by": "claude-reviewer",
+          "text": "Review round 2 (fixes only, opus, checked against the Pipecat 1.15.0 source): 9 of 12 fixed cleanly. 3 new blocking: (1) the 'don't cancel on interruption' option also made ask_clinic non-blocking on Gemini, so the voice would keep talking while the brain works; (2) Gemini's caller transcript now waits for the aggregator's flush, which comes after the brain returns, so confirm_pending would refuse a real yes; (3) a contracts.md wording change (when ask_clinic_timing.delay_secs is null) changes a meaning. Minor: second STT final in one segment, speculative frames, recorded-phrases section of the brain prompt. Checks: make verify 1304 pytest + 16 node pass. VERDICT: CHANGES REQUESTED (round 3, last)."
+        },
+        {
+          "at": "2026-12-12T23:05:44Z",
+          "by": "claude-reviewer",
+          "text": "Review round 3 (fixes only, opus, last allowed round): the round-2 fixes hold. ask_clinic is blocking again on Gemini (checked against Pipecat's own tagging), a cancelled hand-off lets the brain finish, 'No. Mejor el jueves.' is one transcript logged at the ask, and the contract wording is restored. 2 new blocking: the shielded brain could outlive the call and write after finish(), breaking §8 ('outcome is written exactly once, by finish(), before call_ended'); a Gemini fragment could be credited to an earlier noise segment (reproduced). Checks: make verify 1308 pytest + 16 node pass. VERDICT: CHANGES REQUESTED. Review rounds are used up: the orchestrator sent both fixes to the same worker and checks them itself."
+        },
+        {
+          "at": "2026-12-12T23:10:27Z",
+          "by": "claude-reviewer",
+          "text": "Final fixes checked by the orchestrator, because review rounds were used up: the brain tasks are now awaited before the call returns (nothing is written after the outcome; test added), and Gemini fragments are credited to the current speech segment (regression test for the cough case). One follow-up: OpenAI's late finals use the oldest open segment, like the cascade. make verify: 1311 pytest + 16 node pass. VERDICT: APPROVE, with the caveat that the last fixes had no fourth independent round."
+        },
+        {
+          "at": "2026-12-12T23:10:35Z",
+          "by": "claude-code",
+          "text": "Browser booking with each real option is pending: that's yours. The code is in draft PR #26, stacked on #23 (VO-08).\n- What works now, offline: Gemini (A1) hands every clinic question to a brain (Claude Haiku) that runs the clinic tools; the cascade (B) calls the tools directly with the same prompt and tools; OpenAI (A2) stays voice-only until VO-05. Caller transcripts are one per turn, with echo marked, red flags tracked across sentences, and missing transcripts logged. The page language and VOICE are checked at start-up.\n- Safety details you'd only notice in a real call: a \"vale\" while the brain works can't cut its tool loop short; a hang-up mid-request lets the brain finish before the call is closed; \"No. Mejor el jueves.\" counts as one reply, so the \"no\" still blocks a save.\n- How it was verified: make verify (1311 tests), offline, with a fake brain model. Independent review (opus, checked against the Pipecat source): 3 rounds. The last fixes were checked by me, not by a fourth independent round.\n- To do tomorrow:\n  1. Re-seed first: the seeded diary ends today (2026-12-13), so `make seed ANCHOR=2026-12-14` gives tomorrow's calls real appointments to move and cancel.\n  2. Put ANTHROPIC_API_KEY in .env (the brain needs it).\n  3. One full booking with VOICE=gemini and one with VOICE=cascade. Also try a \"no\" then \"yes\", interrupting while it checks, and a red flag over two sentences.\n  4. Run `uv run python -m scripts.transcript_timing` on those calls, to set CONFIRM_TRANSCRIPT_WAIT_SECS.\n- Open decision: wait for in-flight brain work after a hang-up (proposed earlier). Part of it is now built, because §8 needs it: a hang-up waits up to 12 s for a running brain request. Waiting for tool scopes in the cascade is not built."
         }
       ]
     },
@@ -625,12 +665,39 @@
     {
       "id": "EV-02",
       "title": "Caller simulator and checks",
-      "state": "proposed",
+      "state": "review",
       "group": "EV",
       "deps": ["EV-01", "EN-04"],
       "at": "2026-11-03T20:43:34Z",
       "by": "agent",
-      "desc": "A caller model plays each scenario against the brain and tools in text. Checks: database state after the call, tool trace (confirmed before saving, no unoffered slot, a discarded change never saved, a no-action reason from the list when nothing changed), and an LLM judge with a written rubric. Prints pass rate per check and per scenario type."
+      "desc": "A caller model plays each scenario against the brain and tools in text. Checks: database state after the call, tool trace (confirmed before saving, no unoffered slot, a discarded change never saved, a no-action reason from the list when nothing changed), and an LLM judge with a written rubric. Prints pass rate per check and per scenario type.",
+      "notes": [
+        {
+          "at": "2026-12-12T22:28:45Z",
+          "by": "claude-code",
+          "text": "Plan: branch feat/ev-02-caller-sim. A Codex worker in the engine worktree (idle since EN-04) builds the text eval runner: per-scenario seeded DB, caller simulator, a brain behind a small interface (the real one lands with VO-02's app/brain.py), checks from contracts §12, LLM judge with a rubric, pass rate per check and per scenario type. Real model runs need an explicit flag; offline tests use stub models only. Review by a fresh Claude subagent (sonnet)."
+        },
+        {
+          "at": "2026-12-12T22:30:03Z",
+          "by": "claude-code",
+          "text": "Shared interface (additive, VO-02 and EV-02): app/brain.py exposes Brain(session, *, llm=None) with async ask(request, language) -> {\"say\", \"phrase\"} plus \"error\" on failure (§4.1). VO-02 builds it; the EV-02 runner codes against the same signature through a factory, so the text evals run the exact brain the ask_clinic hand-off uses. VO-05 reuses the ask_clinic handler in app/voice/common.py."
+        },
+        {
+          "at": "2026-12-12T22:42:28Z",
+          "by": "claude-reviewer",
+          "text": "Review round 1 (fresh Claude subagent, sonnet, clean git-archive copy + diff): 1 blocking, 6 minor. Blocking: the simulator ran the stateless red-flag matcher, not the per-call tracker the live plumbing uses, so a red flag split over two turns (swelling, then fever) never fired and a good call would fail. Minor taken: code-fenced model JSON, richer judge timeline, judge/execution errors kept out of check rates, anthropic as a direct dependency, more tests. Verified OK: no expect/judge leakage to the caller, no network without --live, deterministic seed and clock. Checks: make verify 1269 pytest + 16 node pass. VERDICT: CHANGES REQUESTED (sent back to the same Codex worker)."
+        },
+        {
+          "at": "2026-12-12T22:47:55Z",
+          "by": "claude-reviewer",
+          "text": "Review round 2 (fixes only): all 6 findings fixed; the split-turn red-flag test would fail with the old matcher, so it really exercises the tracker. No blocking. Checks: make verify 1279 pytest + 16 node pass. VERDICT: APPROVE."
+        },
+        {
+          "at": "2026-12-12T22:47:55Z",
+          "by": "claude-code",
+          "text": "The text evals are ready to run as soon as the brain (VO-02) is merged. PR #24.\n- What works: `make evals LIVE=1` (or `python -m evals.run --live`, with `--scenario` / `--type` filters). It runs each scenario on a fresh seeded database: a simulated caller (Haiku) talks to the brain and tools, code checks the database and the tool trace (contracts §12), and a judge (Sonnet) grades the rubric in `backend/evals/rubric.json`. It prints the pass rate per check and per scenario type, and writes results.json.\n- Safety: without --live it refuses to start any model, so nothing can spend by accident.\n- How it was verified: offline only, with stub caller, judge and brain. make verify passes (1279 tests). Crafted bad call logs make each check fail. A red flag split over two turns plays the emergency phrase. The caller never sees the expected outcome. Independent review: 2 rounds, approved.\n- To check: read the rubric (backend/evals/rubric.json) and the default models (caller claude-haiku-5-5, judge claude-sonnet-5-5). No real run yet: that is EV-03, after VO-02 merges, and it costs a few cents."
+        }
+      ]
     },
     {
       "id": "EV-03",
@@ -645,12 +712,44 @@
     {
       "id": "OP-01",
       "title": "Limits and abuse protection",
-      "state": "proposed",
+      "state": "review",
       "group": "OP",
       "deps": ["FD-02"],
       "at": "2026-11-03T20:43:34Z",
       "by": "agent",
-      "desc": "Cloudflare Turnstile before a call, calls per visitor per day, the 5-minute cap, spending limits set on every provider, and a nightly reset of demo bookings."
+      "desc": "Cloudflare Turnstile before a call, calls per visitor per day, the 5-minute cap, spending limits set on every provider, and a nightly reset of demo bookings.",
+      "notes": [
+        {
+          "at": "2026-12-12T22:28:45Z",
+          "by": "claude-code",
+          "text": "Plan: new ops worktree, branch feat/op-01-limits. A Codex worker builds: Turnstile check before a call (page + server, fails closed unless explicitly disabled), calls per visitor per day, a server-side 5-minute cap that holds for every voice layer, and a nightly reset of demo bookings (seeded appointments restored, call-created data left to the purge). Provider spending limits are the human's: a checklist goes in the PR. Review by a fresh Claude subagent (sonnet)."
+        },
+        {
+          "at": "2026-12-12T22:31:39Z",
+          "by": "claude-code",
+          "text": "Proposed to the human (not built, waiting for an answer): add a process-wide cap on concurrent calls and a per-address cap on call attempts per minute, checked before any pipeline starts, next to Turnstile and the daily limit per visitor."
+        },
+        {
+          "at": "2026-12-12T22:41:02Z",
+          "by": "claude-reviewer",
+          "text": "Review round 1 (fresh Claude subagent, sonnet, clean git-archive copy + diff): 1 blocking, 8 minor. Blocking: on the 5-minute cap the server called session.finish() without waiting for the cancelled voice task, so late writes could land after the outcome. Minor taken: language and request_data validation with the daily quota charged only after admission, IPv6 keyed on /64, trade-off comment when the address table is full, reset restores treatment and deleted seeded appointments and records what it cancels, more tests. Checks: make verify 1265 pytest + 16 node, frontend 38 tests and build pass. VERDICT: CHANGES REQUESTED (sent back to the same Codex worker)."
+        },
+        {
+          "at": "2026-12-12T22:49:06Z",
+          "by": "claude-reviewer",
+          "text": "Review round 2 (fixes only): all 7 findings fixed, no blocking. Checks: make verify 1276 pytest + 16 node, frontend 38 tests pass. VERDICT: APPROVE. Orchestrator found one more issue before the PR: voice_bench sends no Turnstile token and makes 30 calls from one address, so the bench would be blocked after merge. Sent back as round 3: a daily limit of 0 means none, allowed only with TURNSTILE_DISABLED=1, and a clear bench error message."
+        },
+        {
+          "at": "2026-12-12T22:54:26Z",
+          "by": "claude-reviewer",
+          "text": "Review round 3 (the bench fix only): a daily limit of 0 can't give unlimited calls while Turnstile is on (it refuses to start, and fails closed even if that check were skipped); the bench stops with a clear message and leaks nothing. No blocking. Checks: make verify 1280 pytest + 16 node pass. VERDICT: APPROVE."
+        },
+        {
+          "at": "2026-12-12T22:54:26Z",
+          "by": "claude-code",
+          "text": "The public call server now refuses unwanted calls before any money is spent. Draft PR #25.\n- What works: Turnstile before every call (fails closed if not configured); at most 5 calls per visitor per day (IPv6 grouped by /64; the proxy header is trusted only from the local proxy); a 5-minute cap the server enforces for every voice layer; `make reset-demo` puts the seeded diary back each night (call-created data is left to the 7-day purge).\n- How it was verified: offline only, with Cloudflare faked. make verify passes (1280 tests); frontend 38 tests and build pass. Independent review: 3 rounds, approved.\n- For you, tomorrow or before launch:\n  1. Create the Turnstile widget and keys, make one real call, and confirm that a reused token is refused.\n  2. Local dev and voice_bench now need TURNSTILE_DISABLED=1 and CALLS_PER_VISITOR_PER_DAY=0 in .env.\n  3. Set the provider spending limits with the checklist in the PR.\n- Decision for you: add a cap on concurrent calls and on call attempts per minute? (proposed in a note, not built)\n- Known gap: the 04:00 timer is set up by OP-02. The re-anchoring of the diary as real dates move past it isn't covered here (see the report)."
+        }
+      ]
     },
     {
       "id": "OP-02",
@@ -768,7 +867,7 @@
     {
       "id": "VO-06",
       "title": "Report overlap rate next to latency; investigate overlaps and barge-in",
-      "state": "review",
+      "state": "done",
       "group": "VO",
       "at": "2026-11-08T11:56:38Z",
       "by": "foundation",
@@ -885,6 +984,11 @@
           "at": "2026-12-02T20:23:26Z",
           "by": "claude-opus-reviewer",
           "text": "Independent review (fresh Claude subagent, model opus, read-only on a clean git-archive copy + diff + the relevant Pipecat 1.15.0 sources; code by gemini-4-neon-xhigh with orchestrator changes: 16 kHz input with stock Silero instead of a resampling VAD subclass, global price date kept, call-length floor on live pricing). Focus barge-in and greeting. Round 1: 0 blocking, 5 minor. Verified: no InterruptionFrame broadcast, local VAD cannot cut the model, output paced in real time so nothing to flush, one latency per turn, 16->24 kHz resampling, instructions reach session.start, greeting cue removed from history and sent as the opening, cost floor covers the report lost at hang-up, bench cap works. Fixed 4 minors: interrupted not reported for openai (docstring + contracts §8), greeting may be paraphrased (docstring; check in the browser call), per-minute price date printed, session.start test added. Deferred 1 to VO-05: largest live_seconds per model assumes one session per call; once reconnect lands, log a session id and sum per session. VERDICT: APPROVE."
+        },
+        {
+          "at": "2026-12-12T22:25:39Z",
+          "by": "claude-code",
+          "text": "Rebased on main after VO-06's squash merge (the two VO-08 commits are unchanged, checked with range-diff). make verify passes: ruff, 1266 pytest, node tests. Draft PR #23. Still pending, by you: one browser call with VOICE=openai, voice_bench --calls 30 --max-usd 2.5, then the §14 decision. Stays in doing."
         }
       ]
     },
