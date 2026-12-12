@@ -217,7 +217,12 @@ def test_sources_read_no_wall_clock(name: str) -> None:
 
 def test_greeting_switch(monkeypatch):
     assert "recorded greeting" not in prompt.voice_prompt("es", "Clinic")
-    assert "greeting, which was played" not in prompt.cascade_prompt(NOW, "es", None)
+    spoken = prompt.cascade_prompt(NOW, "es", None)
+    assert "recorded greeting" not in spoken
+    for phrase in ("emergency instruction", "one moment", "silence recovery", "closing"):
+        assert phrase in spoken.split("# 6. RECORDED PHRASES")[1].split("# 7.")[0]
     monkeypatch.setattr(prompt, "GREETING_CLIP_ENABLED", True)
     assert "Do not greet the caller again" in prompt.voice_prompt("es", "Clinic")
-    assert "greeting, which was played" in prompt.brain_prompt(NOW, "es", None)
+    assert spoken.replace(
+        "The voice opens the call.", "The recorded greeting was played before your first turn."
+    ) == prompt.cascade_prompt(NOW, "es", None)

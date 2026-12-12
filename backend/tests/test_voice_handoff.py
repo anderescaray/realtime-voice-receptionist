@@ -32,11 +32,16 @@ async def test_gemini(monkeypatch, tmp_path):
 
     monkeypatch.setattr(config, "GOOGLE_API_KEY", "fake")
     monkeypatch.setattr(gemini, "Brain", lambda s: SimpleNamespace(ask=ask))
+    monkeypatch.setattr(config, "GEMINI_MODEL", "gemini-3.8-live")
     service = gemini.make_llm(session)
     service._sync_registered_tool_handlers(None)
     (tool,) = service._tools_from_init.standard_tools
     registered = service._functions["ask_clinic"]
-    assert not registered.cancel_on_interruption
+    assert registered.cancel_on_interruption
+    declarations = service.get_llm_adapter().from_standard_tools(service._tools_from_init)
+    service._tag_tool_behaviors(declarations)
+    (declaration,) = declarations[0]["function_declarations"]
+    assert declaration["name"] == "ask_clinic" and declaration["behavior"] == "BLOCKING"
     assert tool.name == "ask_clinic"
     assert tool.required == ["request", "language"]
     callback = AsyncMock()
@@ -209,6 +214,7 @@ async def test_interrupted_brain_retains_completed_tools(tmp_path, failure):
 
     session = make_session(tmp_path, voice="gemini")
     waiting = asyncio.Event()
+    release = asyncio.Event()
     fake = AsyncMock()
 
     async def reply(system, messages, specs, *, tool_choice):
@@ -219,7 +225,8 @@ async def test_interrupted_brain_retains_completed_tools(tmp_path, failure):
         if len(messages) == 3:
             waiting.set()
             if failure == "cancel":
-                await asyncio.Event().wait()
+                await release.wait()
+                return {"content": [dict(type="text", text="Finished")]}
             if failure == "timeout":
                 raise TimeoutError
             raise ValueError
@@ -242,6 +249,8 @@ async def test_interrupted_brain_retains_completed_tools(tmp_path, failure):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        callback.assert_not_awaited()
+        release.set()
     else:
         await task
         assert callback.await_args.args[0]["error"] == "brain_unavailable"
@@ -251,7 +260,15 @@ async def test_interrupted_brain_retains_completed_tools(tmp_path, failure):
     history = fake.reply.call_args.args[1]
     assert history[2]["content"][0]["tool_use_id"] == "provider"
     assert "nothing_pending" in history[2]["content"][0]["content"]
-    assert history[3]["role"] == "assistant" and "interrupted" in history[3]["content"]
+    assert history[3]["role"] == "assistant"
+    if failure == "cancel":
+        assert history[3]["content"] == [{"type": "text", "text": "Finished"}]
+        assert [e["say"] for e in read_events(session) if e["kind"] == "brain_reply"] == [
+            "Finished",
+            "OK",
+        ]
+    else:
+        assert "interrupted" in history[3]["content"]
 
 
 async def test_split_red_flag(tmp_path):

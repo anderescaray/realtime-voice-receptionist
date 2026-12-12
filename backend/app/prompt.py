@@ -165,9 +165,9 @@ _URGENT_PAIN = """\
 
 _RECORDED_PHRASES = """\
 # 6. RECORDED PHRASES
-Code plays a few fixed recorded phrases: the greeting, which was played before your
-first turn, the emergency instruction, a short "one moment" while you work, the
-silence recovery and the closing. So do not greet the caller again, and when a tool
+{opening} Do not greet the caller again.
+Code plays a few fixed recorded phrases: the emergency instruction, a short
+"one moment" while you work, the silence recovery and the closing. When a tool
 result says a phrase was played, carry on from it instead of saying it again."""
 
 _NO_CATALOGUE = """\
@@ -204,11 +204,10 @@ def brain_prompt(now: datetime, language: str, catalogue: clinic.Catalogue | Non
         _HOW_A_CALL_GOES,
         _NEVER_BREAK,
         _URGENT_PAIN,
-        _RECORDED_PHRASES
-        if GREETING_CLIP_ENABLED
-        else (
-            "# 6. RECORDED PHRASES\nThe voice opens the call. Do not greet the caller again. "
-            "Only assume a phrase was played when a tool result says so."
+        _RECORDED_PHRASES.format(
+            opening="The recorded greeting was played before your first turn."
+            if GREETING_CLIP_ENABLED
+            else "The voice opens the call."
         ),
         "# 7. CALENDAR\n" + clinic.calendar_text(now, catalogue),
     ]
