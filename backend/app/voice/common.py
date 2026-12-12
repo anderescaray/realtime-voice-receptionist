@@ -250,4 +250,4 @@ async def run_pipeline(
         await runner.run()
     finally:
         cap.cancel()
-        transcripts.close()
+        await transcripts.close()

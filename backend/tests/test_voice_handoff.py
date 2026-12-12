@@ -152,7 +152,7 @@ async def test_matcher_even_on_echo(tmp_path):
     assert s.language == "en"
     await send(7, TranscriptionFrame("Hola", "", "", language="es"))
     assert s.language == "es"
-    obs.close()
+    await obs.close()
 
 
 async def test_missing(tmp_path):
@@ -175,8 +175,14 @@ async def test_missing(tmp_path):
     await send(6, VADUserStoppedSpeakingFrame())
     await send(7, TranscriptionFrame("hello", "", ""))
     assert obs.turn.timer.cancelled()
-    obs.close()
+    await obs.close()
     assert not obs.open_segments
+
+
+def ask_frame(call_id="ask"):
+    return FunctionCallsStartedFrame(
+        [SimpleNamespace(function_name="ask_clinic", tool_call_id=call_id)]
+    )
 
 
 async def test_timing(tmp_path):
@@ -184,19 +190,21 @@ async def test_timing(tmp_path):
     obs, send = observer(s)
     for i, (ask, final) in enumerate([(2, 3), (7, 6), (10, 13), (15, None)]):
         await send(1 + 4 * i, VADUserStartedSpeakingFrame())
-        call = SimpleNamespace(function_name="ask_clinic", tool_call_id=str(i))
-        frames = [(ask, FunctionCallsStartedFrame([call]), FrameDirection.DOWNSTREAM)]
+        frames = [(ask, ask_frame(str(i)), FrameDirection.DOWNSTREAM)]
         if final:
-            frames.append(
-                (
-                    final,
-                    LLMContextUserTurnFrame(text="hello", timestamp=""),
-                    FrameDirection.DOWNSTREAM,
-                )
+            frames.extend(
+                [
+                    (
+                        final - 0.6,
+                        TranscriptionFrame("hello", "", "", language="en"),
+                        FrameDirection.UPSTREAM,
+                    ),
+                    (final, VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM),
+                ]
             )
-        for args in sorted(frames):
+        for args in sorted(frames, key=lambda item: item[0]):
             await send(*args)
-    obs.close()
+    await obs.close()
     assert s.language == "es"
     assert read_calls(s.log_path.parent) == {
         "gemini": dict(
@@ -277,7 +285,7 @@ async def test_split_red_flag(tmp_path):
     await send(1, TranscriptionFrame("tengo la cara hinchada", "", ""))
     await send(2, TranscriptionFrame("y fiebre", "", ""))
     assert read_events(session)[-1]["red_flags"] == ["red_flag_swelling_fever"]
-    obs.close()
+    await obs.close()
 
 
 async def test_late_final_matches_oldest_open_segment(tmp_path):
@@ -299,32 +307,87 @@ async def test_late_final_matches_oldest_open_segment(tmp_path):
     obs.missing(obs.turn)
     assert read_events(session)[-1]["speech"] == [4, 5]
     assert read_events(session)[-1]["kind"] == "transcript_missing"
-    obs.close()
+    await obs.close()
 
 
 async def test_gemini_fragmented_negative(tmp_path):
-    from pipecat.processors.aggregators.llm_context import LLMContext
-    from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
-
     from app.negatives import is_clear_negative
 
     s = make_session(tmp_path, voice="gemini")
     obs, send = observer(s)
-    user = LLMContextAggregatorPair(LLMContext()).user()
     await send(1, VADUserStartedSpeakingFrame())
-    for text in ("No.", "Mejor el jueves."):
-        frame = TranscriptionFrame(text, "", "")
-        await send(2, frame, FrameDirection.UPSTREAM)
-        await user._handle_transcription(frame)
-    assert s.last_caller_text is None
-    await send(3, VADUserStoppedSpeakingFrame())
-
-    async def broadcast(cls, **kwargs):
-        await send(3.1, cls(**kwargs))
-
-    user.broadcast_frame = broadcast
-    await user._push_aggregation(run_llm=False)
+    await send(2.2, TranscriptionFrame("No.", "", ""), FrameDirection.UPSTREAM)
+    await send(2.4, VADUserStoppedSpeakingFrame(stop_secs=0.3))
+    first_timer = obs.turn.settle
+    await send(2.5, TranscriptionFrame("Mejor el jueves.", "", ""), FrameDirection.UPSTREAM)
+    assert s.last_caller_text is None and obs.turn.settle is not first_timer
+    await send(2.6, ask_frame())
     assert s.last_caller_text.text == "No. Mejor el jueves."
     assert is_clear_negative(s.last_caller_text.text)
-    assert len([e for e in read_events(s) if e["kind"] == "transcript"]) == 1
-    obs.close()
+    assert s.last_caller_text.t == 2.6 < 2.6 + config.CONFIRM_TRANSCRIPT_WAIT_SECS
+    await send(3, LLMContextUserTurnFrame(text="ignored", timestamp=""))
+    await obs.close()
+    finals = [e for e in read_events(s) if e["kind"] == "transcript"]
+    assert len(finals) == 1 and finals[0]["speech"] == [1, 2.1]
+    assert read_events(s)[-1]["delay_secs"] == 0
+
+
+async def test_gemini_settle_after_ask(tmp_path, monkeypatch):
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    await send(1, VADUserStartedSpeakingFrame())
+    await send(2, VADUserStoppedSpeakingFrame())
+    await send(2.1, ask_frame())
+    await send(2.2, TranscriptionFrame("Tengo", "", ""), FrameDirection.UPSTREAM)
+    await send(
+        2.3, TranscriptionFrame("la cara hinchada y fiebre.", "", ""), FrameDirection.UPSTREAM
+    )
+    assert obs.turn.timer.cancelled() and s.last_caller_text is None
+
+    # Advance only the settle task's clock, without waiting in real time.
+    async def advance(delay):
+        assert delay == pytest.approx(0.5)
+        s.elapsed = lambda: 2.8
+
+    monkeypatch.setattr("app.voice.transcripts.asyncio", SimpleNamespace(sleep=advance))
+    await obs.turn.settle
+    assert s.last_caller_text.t < 2.1 + config.CONFIRM_TRANSCRIPT_WAIT_SECS
+    assert s.last_caller_text.text == "Tengo la cara hinchada y fiebre."
+    events = read_events(s)
+    assert events[-1]["red_flags"] == ["red_flag_swelling_fever"]
+    assert next(e for e in events if e["kind"] == "ask_clinic_timing")["delay_secs"] == 0.7
+    await obs.close()
+
+
+@pytest.mark.parametrize("expire", [False, True])
+async def test_timing_unmatched_at_next_segment(tmp_path, expire):
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    await send(1, VADUserStartedSpeakingFrame())
+    await send(2, VADUserStoppedSpeakingFrame())
+    await send(2.1, ask_frame())
+    if expire:
+        s.elapsed = lambda: 4
+        obs.missing(obs.turn)
+    assert not any(e["kind"] == "ask_clinic_timing" for e in read_events(s))
+    await send(5, VADUserStartedSpeakingFrame())
+    assert read_events(s)[-1]["delay_secs"] is None
+    await obs.close()
+    assert len([e for e in read_events(s) if e["kind"] == "ask_clinic_timing"]) == 1
+
+
+async def test_cascade_multiple_finals_share_segment(tmp_path):
+    s = make_session(tmp_path, voice="cascade")
+    obs, send = observer(s)
+    await send(1, BotStartedSpeakingFrame())
+    obs.agent_said(SimpleNamespace(content="lunes por la tarde", interrupted=False))
+    await send(2, VADUserStartedSpeakingFrame())
+    await send(2.1, TranscriptionFrame("Sí", "", ""))
+    await send(2.5, TranscriptionFrame("lunes por la tarde", "", ""))
+    assert read_events(s)[-1]["echo"]
+    await send(3, VADUserStoppedSpeakingFrame())
+    await send(3.2, TranscriptionFrame("lunes por la tarde", "", ""))
+    assert read_events(s)[-1]["speech"] == [2, 3]
+    assert read_events(s)[-1]["echo"]
+    assert s.last_caller_text.text == "Sí"
+    await obs.close()
