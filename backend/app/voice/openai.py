@@ -108,6 +108,7 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
     session.log(
         "voice_config",
         voice="openai",
+        voice_set=f"openai-{config.OPENAI_VOICE}".lower(),
         s2s=config.OPENAI_LIVE_MODEL,
         s2s_voice=config.OPENAI_VOICE,
     )

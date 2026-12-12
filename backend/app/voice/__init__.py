@@ -18,7 +18,6 @@ import importlib
 
 from pipecat.transports.base_transport import BaseTransport
 
-from app import config
 from app.session import CallSession
 
 LAYERS = ("cascade", "gemini", "openai", "none")
@@ -33,4 +32,5 @@ def load(name: str):
 async def run_call(
     transport: BaseTransport, session: CallSession, voice: str | None = None
 ) -> None:
-    await load(voice or config.VOICE).run_call(transport, session)
+    session.voice = voice or session.voice
+    await load(session.voice).run_call(transport, session)
