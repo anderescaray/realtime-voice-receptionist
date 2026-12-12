@@ -403,7 +403,7 @@
     {
       "id": "VO-02",
       "title": "Voice layers and brain hand-off",
-      "state": "proposed",
+      "state": "todo",
       "group": "VO",
       "deps": ["VO-01", "EN-04"],
       "at": "2026-11-03T20:43:34Z",
@@ -625,7 +625,7 @@
     {
       "id": "EV-02",
       "title": "Caller simulator and checks",
-      "state": "proposed",
+      "state": "todo",
       "group": "EV",
       "deps": ["EV-01", "EN-04"],
       "at": "2026-11-03T20:43:34Z",
@@ -645,7 +645,7 @@
     {
       "id": "OP-01",
       "title": "Limits and abuse protection",
-      "state": "proposed",
+      "state": "todo",
       "group": "OP",
       "deps": ["FD-02"],
       "at": "2026-11-03T20:43:34Z",
@@ -768,7 +768,7 @@
     {
       "id": "VO-06",
       "title": "Report overlap rate next to latency; investigate overlaps and barge-in",
-      "state": "review",
+      "state": "done",
       "group": "VO",
       "at": "2026-11-08T11:56:38Z",
       "by": "foundation",
