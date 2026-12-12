@@ -40,6 +40,8 @@ const es = {
   callStatusLive: "Llamada en curso. Puedes hablar.",
   callStatusEnded: "Llamada finalizada.",
   callStatusMicDenied: "No se pudo usar el micrófono. Revisa los permisos del navegador.",
+  callStatusDailyLimit: "Has alcanzado el límite diario de llamadas. Vuelve mañana.",
+  callVerificationFailed: "No se pudo verificar el acceso. Recarga la página para volver a intentarlo.",
   callStatusServerError: "El servidor no pudo atender la llamada. Inténtalo más tarde.",
   callStatusConnectionFailed: "No se pudo establecer la conexión.",
   callStatusNoMedia:
@@ -90,6 +92,8 @@ const en: { [K in keyof typeof es]: string } = {
   callStatusLive: "Call live. You may speak.",
   callStatusEnded: "Call ended.",
   callStatusMicDenied: "Microphone access was denied. Check your browser permissions.",
+  callStatusDailyLimit: "You’ve reached the daily call limit. Please try again tomorrow.",
+  callVerificationFailed: "Verification failed. Reload the page to try again.",
   callStatusServerError: "The server could not place the call. Try again later.",
   callStatusConnectionFailed: "The connection could not be established.",
   callStatusNoMedia:

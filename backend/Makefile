@@ -1,4 +1,4 @@
-.PHONY: run test lint verify costs seed console
+.PHONY: run test lint verify costs seed console reset-demo
 
 run:     ## start the call server on :7860
 	uv run python -m app.server
@@ -21,3 +21,6 @@ seed:    ## rebuild data/clinic.db from the static catalogue
 
 costs:   ## cost and latency per call from data/calls/
 	uv run python -m scripts.call_costs
+
+reset-demo:  ## restore seeded appointments without purging call data
+	uv run python -m scripts.reset_demo

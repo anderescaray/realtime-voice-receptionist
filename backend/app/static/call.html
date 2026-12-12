@@ -28,7 +28,8 @@ while you are still talking, or within 150&nbsp;ms after you stop, count as over
 turns with no answer count separately. Latency percentiles include only answered turns;
 overlap rate and unanswered count are shown beside them.</p>
 
-<button id="call">Call</button>
+<div id="challenge"></div>
+<button id="call" disabled>Call</button>
 <span id="status">Not connected</span>
 
 <div class="meters">
@@ -44,6 +45,7 @@ overlap rate and unanswered count are shown beside them.</p>
 <audio id="agent-audio" autoplay></audio>
 
 <script type="module">
+import { mountChallenge } from "/static/turnstile.js";
 import { TurnMeter, formatSummary, summarise } from "/static/turns.js";
 
 const $ = (id) => document.getElementById(id);
@@ -124,7 +126,22 @@ async function waitForIce(pc) {
   });
 }
 
+const lang = document.documentElement.lang.toLowerCase().startsWith("es") ? "es" : "en";
+let proof, dispose;
+function challenge() {
+  $("call").disabled = true;
+  dispose = mountChallenge($("challenge"), lang, (token) => {
+    proof = token;
+    $("call").disabled = token === null;
+  }, () => {
+    $("call").disabled = true;
+    setStatus("Verification failed. Reload the page to try again.");
+  });
+}
+challenge();
+
 async function call() {
+  dispose();
   $("call").disabled = true;
   setStatus("Asking for the microphone…");
   mic = await navigator.mediaDevices.getUserMedia({
@@ -156,8 +173,12 @@ async function call() {
   const res = await fetch("/api/offer", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type }),
+    body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type,
+      request_data: { language: "es", turnstile_token: proof } }),
   });
+  if (res.status === 429) throw new Error(lang === "es"
+    ? "Has alcanzado el límite diario de llamadas. Vuelve mañana."
+    : "Daily call limit reached. Please try again tomorrow.");
   if (!res.ok) throw new Error(`server answered ${res.status}`);
   const answer = await res.json();
   pcId = answer.pc_id;
@@ -176,13 +197,13 @@ function hangUp() {
   pc = mic = audioCtx = undefined;
   $("call").textContent = "Call";
   $("call").classList.remove("live");
-  $("call").disabled = false;
   setStatus("Call ended");
+  challenge();
 }
 
 $("call").onclick = () => {
   if (pc) { hangUp(); return; }
-  call().catch((err) => { hangUp(); setStatus(`Could not connect: ${err.message}`); });
+  call().catch((err) => { hangUp(); setStatus(err.message); });
 };
 </script>
 </body>
