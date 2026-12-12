@@ -43,6 +43,7 @@ TASKS: set[asyncio.Task] = set()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    voice.load(config.VOICE)
     if config.VOICE == "cascade":
         from app.voice import cascade
 
@@ -85,8 +86,11 @@ async def health():
 
 @app.post("/api/offer")
 async def offer(body: dict):
+    data = body.get("request_data")
+    language = "en" if isinstance(data, dict) and data.get("language") == "en" else "es"
+
     async def start(connection: SmallWebRTCConnection) -> None:
-        session = CallSession.start(voice=config.VOICE, channel="browser")
+        session = CallSession.start(voice=config.VOICE, channel="browser", language=language)
         ACTIVE[connection.pc_id] = session
         logger.info(f"call {session.call_id} started (pc {connection.pc_id})")
         task = asyncio.create_task(run_call(connection, session))
