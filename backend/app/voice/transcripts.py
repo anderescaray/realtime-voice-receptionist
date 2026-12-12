@@ -7,6 +7,7 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     FunctionCallsStartedFrame,
+    LLMContextUserTurnFrame,
     TranscriptionFrame,
     TTSTextFrame,
     VADUserStartedSpeakingFrame,
@@ -20,7 +21,7 @@ from app.session import CallSession
 from app.voice.echo import is_echo
 
 
-@dataclass
+@dataclass(eq=False)
 class Turn:
     start: float | None = None
     end: float | None = None
@@ -39,7 +40,8 @@ class Transcripts(BaseObserver):
     def __init__(self, session: CallSession):
         super().__init__()
         self.session = session
-        self.timers: list[asyncio.TimerHandle] = []
+        self.open_segments: list[Turn] = []
+        self.tracker = redflags.RedFlagTracker()
         self.turn = Turn()
         self.audio: list[tuple[float, float | None]] = []
         self.agent: list[tuple[float, str]] = []
@@ -50,16 +52,21 @@ class Transcripts(BaseObserver):
             return
         frame = data.frame
         now = round(self.session.elapsed(), 3)
-        # Speech-to-speech finals travel upstream, STT finals downstream.
+        # Gemini sends sentences. Only its user aggregator has the complete turn.
         # Timing markers are broadcast both ways. Count just one copy.
         if isinstance(frame, TranscriptionFrame):
-            if frame.text.strip():
+            if self.session.voice != "gemini" and frame.text.strip():
                 await self.caller(frame.text, frame.language, now)
         elif data.direction != FrameDirection.DOWNSTREAM:
             return
+        elif isinstance(frame, LLMContextUserTurnFrame):
+            if self.session.voice == "gemini" and frame.text.strip():
+                await self.caller(frame.text, None, now)
         elif isinstance(frame, VADUserStartedSpeakingFrame):
-            self.flush_requests()
+            if self.turn.start is None:
+                self.flush_requests(self.turn)
             self.turn = Turn(start=max(0, round(now - frame.start_secs, 3)))
+            self.open_segments.append(self.turn)
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             self.stop(round(now - frame.stop_secs, 3), now)
         elif isinstance(frame, BotStartedSpeakingFrame):
@@ -75,7 +82,7 @@ class Transcripts(BaseObserver):
                 if call.function_name == "ask_clinic":
                     self.turn.pending.append((call.tool_call_id, now))
                     if self.turn.final is not None:
-                        self.flush_requests()
+                        self.flush_requests(self.turn)
                         if self.turn.start is None:
                             self.turn = Turn()
 
@@ -92,16 +99,21 @@ class Transcripts(BaseObserver):
         if turn.start is None or turn.end is not None:
             return
         turn.end = max(turn.start, end)
-        if (
-            turn.final is None
-            and round(end - turn.start, 3) >= config.TRANSCRIPT_MISSING_MIN_SPEECH_SECS
-        ):
+        if turn.final is None:
+            # Even a short segment must expire so it cannot claim a later turn.
             wait = max(0, end + config.TRANSCRIPT_MISSING_SECS - now)
             turn.timer = asyncio.get_running_loop().call_later(wait, self.missing, turn)
-            self.timers.append(turn.timer)
 
     def missing(self, turn):
-        if turn.final is None:
+        if turn not in self.open_segments:
+            return
+        if turn.timer:
+            turn.timer.cancel()
+        self.open_segments.remove(turn)
+        if turn is self.turn:
+            self.turn = Turn()
+        self.flush_requests(turn)
+        if round(turn.end - turn.start, 3) >= config.TRANSCRIPT_MISSING_MIN_SPEECH_SECS:
             self.session.log(
                 "transcript_missing",
                 speech=turn.speech,
@@ -109,7 +121,13 @@ class Transcripts(BaseObserver):
             )
 
     async def caller(self, text, language, now):
-        turn = self.turn
+        # A newer VAD start can precede the previous turn's final transcript.
+        if self.open_segments:
+            turn = self.open_segments.pop(0)
+        elif self.turn.start is None:
+            turn = self.turn
+        else:
+            self.turn = turn = Turn()
         turn.final = now
         if turn.timer:
             turn.timer.cancel()
@@ -125,24 +143,27 @@ class Transcripts(BaseObserver):
             fields["echo"] = True
         self.session.log("transcript", role="caller", text=text, **fields)
         if turn.pending:
-            self.flush_requests()
+            self.flush_requests(turn)
             if turn.start is None:
                 self.turn = Turn()
-        if flags := redflags.match(text):
+        if flags := self.tracker.feed(text):
             await self.session.emergency(trigger="matcher", reason=flags[0], red_flags=flags)
 
-    def flush_requests(self):
-        for call_id, t in self.turn.pending:
-            final = self.turn.final
+    def flush_requests(self, turn):
+        for call_id, t in turn.pending:
+            final = turn.final
             self.session.log(
                 "ask_clinic_timing",
                 id=call_id,
                 ask_t=t,
                 delay_secs=None if final is None else round(final - t, 3),
             )
-        self.turn.pending.clear()
+        turn.pending.clear()
 
     def close(self):
-        for timer in self.timers:
-            timer.cancel()
-        self.flush_requests()
+        for turn in self.open_segments:
+            if turn.timer:
+                turn.timer.cancel()
+            self.flush_requests(turn)
+        self.open_segments.clear()
+        self.flush_requests(self.turn)

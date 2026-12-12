@@ -6,6 +6,7 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     FunctionCallsStartedFrame,
+    LLMContextUserTurnFrame,
     TranscriptionFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
@@ -154,7 +155,8 @@ async def test_missing(tmp_path):
     obs, send = observer(session)
     await send(1, VADUserStartedSpeakingFrame())
     await send(1.9, VADUserStoppedSpeakingFrame())
-    assert not obs.timers
+    obs.missing(obs.turn)
+    assert len(read_events(session)) == 1
     await send(2, VADUserStartedSpeakingFrame())
     await send(3.2, VADUserStoppedSpeakingFrame(stop_secs=0.2))
     turn = obs.turn
@@ -169,7 +171,7 @@ async def test_missing(tmp_path):
     await send(7, TranscriptionFrame("hello", "", ""))
     assert obs.turn.timer.cancelled()
     obs.close()
-    assert all(t.cancelled() for t in obs.timers)
+    assert not obs.open_segments
 
 
 async def test_timing(tmp_path):
@@ -181,7 +183,11 @@ async def test_timing(tmp_path):
         frames = [(ask, FunctionCallsStartedFrame([call]), FrameDirection.DOWNSTREAM)]
         if final:
             frames.append(
-                (final, TranscriptionFrame("hello", "", "", language="en"), FrameDirection.UPSTREAM)
+                (
+                    final,
+                    LLMContextUserTurnFrame(text="hello", timestamp=""),
+                    FrameDirection.DOWNSTREAM,
+                )
             )
         for args in sorted(frames):
             await send(*args)
@@ -246,3 +252,62 @@ async def test_interrupted_brain_retains_completed_tools(tmp_path, failure):
     assert history[2]["content"][0]["tool_use_id"] == "provider"
     assert "nothing_pending" in history[2]["content"][0]["content"]
     assert history[3]["role"] == "assistant" and "interrupted" in history[3]["content"]
+
+
+async def test_split_red_flag(tmp_path):
+    session = make_session(tmp_path, voice="cascade", control=common.CallControl())
+    obs, send = observer(session)
+    await send(1, TranscriptionFrame("tengo la cara hinchada", "", ""))
+    await send(2, TranscriptionFrame("y fiebre", "", ""))
+    assert read_events(session)[-1]["red_flags"] == ["red_flag_swelling_fever"]
+    obs.close()
+
+
+async def test_late_final_matches_oldest_open_segment(tmp_path):
+    session = make_session(tmp_path, voice="cascade")
+    obs, send = observer(session)
+    await send(1, BotStartedSpeakingFrame())
+    obs.agent_said(SimpleNamespace(content="lunes por la tarde", interrupted=False))
+    await send(2, VADUserStartedSpeakingFrame())
+    await send(3, VADUserStoppedSpeakingFrame())
+    old = obs.turn
+    await send(3.1, BotStoppedSpeakingFrame())
+    await send(4, VADUserStartedSpeakingFrame())
+    await send(4.5, TranscriptionFrame("lunes por la tarde", "", ""))
+    assert old.timer.cancelled()
+    assert read_events(session)[-1]["speech"] == [2, 3]
+    assert read_events(session)[-1]["echo"]
+    await send(5, VADUserStoppedSpeakingFrame())
+    session.elapsed = lambda: 7
+    obs.missing(obs.turn)
+    assert read_events(session)[-1]["speech"] == [4, 5]
+    assert read_events(session)[-1]["kind"] == "transcript_missing"
+    obs.close()
+
+
+async def test_gemini_fragmented_negative(tmp_path):
+    from pipecat.processors.aggregators.llm_context import LLMContext
+    from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+
+    from app.negatives import is_clear_negative
+
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    user = LLMContextAggregatorPair(LLMContext()).user()
+    await send(1, VADUserStartedSpeakingFrame())
+    for text in ("No.", "Mejor el jueves."):
+        frame = TranscriptionFrame(text, "", "")
+        await send(2, frame, FrameDirection.UPSTREAM)
+        await user._handle_transcription(frame)
+    assert s.last_caller_text is None
+    await send(3, VADUserStoppedSpeakingFrame())
+
+    async def broadcast(cls, **kwargs):
+        await send(3.1, cls(**kwargs))
+
+    user.broadcast_frame = broadcast
+    await user._push_aggregation(run_llm=False)
+    assert s.last_caller_text.text == "No. Mejor el jueves."
+    assert is_clear_negative(s.last_caller_text.text)
+    assert len([e for e in read_events(s) if e["kind"] == "transcript"]) == 1
+    obs.close()
