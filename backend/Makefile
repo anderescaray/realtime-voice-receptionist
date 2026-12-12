@@ -1,4 +1,4 @@
-.PHONY: run test lint verify costs seed console
+.PHONY: run test lint verify costs seed console reset-demo
 
 run:     ## start the call server on :7860
 	uv run python -m app.server
@@ -26,3 +26,6 @@ costs:   ## cost and latency per call from data/calls/
 evals:
 	@test "$(LIVE)" = 1 || { echo "Real models require LIVE=1"; exit 2; }
 	uv run python -m evals.run --live
+
+reset-demo:  ## restore seeded appointments without purging call data
+	uv run python -m scripts.reset_demo

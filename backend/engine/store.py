@@ -1096,3 +1096,52 @@ def purge_call(conn: sqlite3.Connection, call_id: str, *, now: datetime) -> dict
             "changes": changes,
             "review_links": review_links,
         }
+
+
+def reset_diary(
+    conn: sqlite3.Connection,
+    regenerate: Callable[[date, int], dict[str, dict[str, Any]]],
+) -> tuple[int, list[str]]:
+    """Restore changed seed rows, preserving call records and overlap triggers."""
+    cancelled = []
+    fields = ("start_utc", "end_utc", "practitioner_id", "status", "same_day_urgent")
+    with _write_transaction(conn):
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
+        ).fetchone():
+            raise ValueError("Missing seed_anchor")
+        meta = dict(conn.execute("SELECT key, value FROM meta"))
+        if not meta.get("seed_anchor") or not meta.get("seed_rng"):
+            raise ValueError("Missing seed_anchor or seed_rng")
+        original = regenerate(date.fromisoformat(meta["seed_anchor"]), int(meta["seed_rng"]))
+        changed = []
+        for current in conn.execute("SELECT * FROM appointments WHERE created_by_call IS NULL"):
+            seed = original.get(current["appointment_id"])
+            if not seed or seed["patient_id"] != current["patient_id"]:
+                raise ValueError("Appointment does not match the stored seed")
+            if any(current[key] != seed[key] for key in fields):
+                changed.append(seed)
+
+        # Free all moved slots first, including cycles between seeded appointments.
+        conn.executemany(
+            "UPDATE appointments SET status='cancelled' WHERE appointment_id=:appointment_id",
+            changed,
+        )
+        for seed in changed:
+            if seed["status"] == "booked":
+                overlaps = conn.execute(
+                    """UPDATE appointments SET status='cancelled'
+                       WHERE created_by_call IS NOT NULL AND status='booked'
+                         AND (practitioner_id=:practitioner_id OR patient_id=:patient_id)
+                         AND start_utc < :end_utc AND end_utc > :start_utc
+                       RETURNING appointment_id""",
+                    seed,
+                )
+                cancelled.extend(row[0] for row in overlaps)
+            conn.execute(
+                """UPDATE appointments SET start_utc=:start_utc, end_utc=:end_utc,
+                       practitioner_id=:practitioner_id, status=:status,
+                       same_day_urgent=:same_day_urgent WHERE appointment_id=:appointment_id""",
+                seed,
+            )
+    return len(changed), cancelled
