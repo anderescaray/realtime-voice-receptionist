@@ -50,7 +50,7 @@ def test_openai_make_llm_configures_service_without_connecting(tmp_path, monkeyp
     monkeypatch.setattr(config, "OPENAI_LIVE_MODEL", "gpt-live-1")
     monkeypatch.setattr(config, "OPENAI_VOICE", "cedar")
 
-    session = CallSession.start(calls_dir=tmp_path)
+    session = CallSession.start(calls_dir=tmp_path, voice="openai")
     llm = openai.make_llm(session)
 
     assert isinstance(llm, OpenAILiveLLMService)
@@ -60,6 +60,8 @@ def test_openai_make_llm_configures_service_without_connecting(tmp_path, monkeyp
     assert llm._settings.voice == "cedar"
     assert llm._settings.store is False
     assert llm._settings.system_instruction == session.instructions()
+    assert "ask_clinic" not in session.instructions()
+    assert "audio test line" in session.instructions()
     assert llm._delegation is None
     assert llm._websocket is None
     assert llm._receive_task is None
@@ -71,7 +73,7 @@ async def test_openai_greeting_is_trailing_developer_message(tmp_path):
 
     from app.voice import openai
 
-    session = CallSession.start(calls_dir=tmp_path)
+    session = CallSession.start(calls_dir=tmp_path, voice="openai")
     context = openai.make_context(session)
     messages = context.get_messages()
 
@@ -96,7 +98,7 @@ async def test_openai_session_start_carries_instructions_and_opens_with_greeting
     from app.voice import openai
 
     monkeypatch.setattr(config, "OPENAI_API_KEY", "test-key")
-    session = CallSession.start(calls_dir=tmp_path)
+    session = CallSession.start(calls_dir=tmp_path, voice="openai")
     llm = openai.make_llm(session)
     sent: list = []
 
@@ -129,7 +131,7 @@ async def test_openai_usage_override_logs_live_seconds_and_skips_none(tmp_path, 
     monkeypatch.setattr(config, "OPENAI_API_KEY", "sk-test-dummy")
     monkeypatch.setattr(config, "OPENAI_LIVE_MODEL", "gpt-live-1")
 
-    session = CallSession.start(calls_dir=tmp_path)
+    session = CallSession.start(calls_dir=tmp_path, voice="openai")
     llm = openai.make_llm(session)
 
     await llm._report_usage(live_events.Usage(seconds=42.36))
@@ -194,7 +196,7 @@ async def test_openai_pipeline_logs_latency_without_broadcasting_interruptions(t
             seen.append(frame)
             await self.push_frame(frame, direction)
 
-    session = CallSession.start(calls_dir=tmp_path)
+    session = CallSession.start(calls_dir=tmp_path, voice="openai")
     aggregators = LLMContextAggregatorPair(
         openai.make_context(session), user_params=openai.make_user_aggregator_params()
     )

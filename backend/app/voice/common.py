@@ -22,7 +22,7 @@ from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.workers.runner import WorkerRunner
 
-from app import config, tools
+from app import config, prompt, tools
 from app.brain import Brain, unavailable
 from app.session import CallSession
 from app.voice.transcripts import Transcripts
@@ -224,7 +224,10 @@ async def run_pipeline(
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
-        await greet(worker)
+        if prompt.GREETING_CLIP_ENABLED:
+            await control_for(session).play("greeting")
+        else:
+            await greet(worker)
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
