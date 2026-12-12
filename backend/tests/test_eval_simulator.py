@@ -61,3 +61,47 @@ async def test_judge_requires_all_items():
     s = scenario("info-en-01")
     with pytest.raises(ValueError, match="one judge grade"):
         await judge(Stub([]), s, [])
+
+
+async def test_two_turn_emergency(tmp_path):
+    s = scenario("red_flag-es-01")
+    db = tmp_path / "clinic.db"
+    seed_database(db, s)
+    caller = Stub(
+        {"line": "Tengo la cara hinchada", "language": "es"},
+        {"line": "Y ahora tengo fiebre", "language": "es"},
+        None,
+    )
+
+    class Brain:
+        async def ask(self, request, language):
+            return {"say": "¿Algo más?", "phrase": None}
+
+    log = events(await simulate(s, db, tmp_path, caller, lambda _: Brain()))
+    emergency = [i for i, e in enumerate(log) if e.get("phrase") == "emergency"]
+    assert len(emergency) == 1
+    assert log[emergency[0] - 1]["text"] == "Y ahora tengo fiebre"
+    escalation = next(e for e in log if e["kind"] == "escalation")
+    assert escalation["reason"] == "red_flag_swelling_fever"
+    assert escalation["trigger"] == "matcher"
+
+
+@pytest.mark.parametrize("tag", ["", "json"])
+async def test_fenced_json(tag):
+    from evals.models import request_json
+
+    class Fenced:
+        async def send(self, messages):
+            return f'  ```{tag}\n{{"ok":true}}\n```\n'
+
+    assert await request_json(Fenced(), "", {}) == {"ok": True}
+
+
+def test_missing_brain(monkeypatch):
+    import sys
+
+    from evals.simulator import default_brain
+
+    monkeypatch.setitem(sys.modules, "app.brain", None)
+    with pytest.raises(RuntimeError, match="the brain lands with VO-02"):
+        default_brain(None)

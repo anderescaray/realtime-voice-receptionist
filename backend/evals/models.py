@@ -28,6 +28,13 @@ async def request_json(model: TextModel, instructions: str, data: dict):
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ]
     )
+    lines = response.strip().splitlines()
+    if (
+        len(lines) >= 3
+        and lines[0].strip().lower() in ("```", "```json")
+        and lines[-1].strip() == "```"
+    ):
+        response = "\n".join(lines[1:-1])
     return json.loads(response)
 
 

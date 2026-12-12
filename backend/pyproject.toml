@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Bilingual voice receptionist for dental clinics: call server, voice layers, clinic engine."
 requires-python = ">=3.12"
 dependencies = [
+    "anthropic==1.17.0",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "python-dotenv>=1.0",

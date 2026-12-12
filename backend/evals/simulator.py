@@ -89,6 +89,7 @@ async def simulate(
     try:
         session.control = EvalControl(session)
         brain = brain_factory(session)
+        tracker = redflags.RedFlagTracker()
         await session.control.play("greeting")
         for _ in range(scenario["max_turns"]):
             turn = await next_turn(caller, scenario, transcript(events(session.log_path)))
@@ -98,7 +99,7 @@ async def simulate(
             line, lang = turn
             session.log("transcript", role="caller", text=line, language=lang)
             session.set_language(lang)
-            if flags := redflags.match(line):
+            if flags := tracker.feed(line):
                 await session.emergency(trigger="matcher", reason=flags[0], red_flags=flags)
             reply = await brain.ask(line, lang)
             if reply["say"]:

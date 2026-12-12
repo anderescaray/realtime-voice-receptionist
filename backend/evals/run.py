@@ -9,7 +9,7 @@ from collections import defaultdict
 from importlib.util import find_spec
 from pathlib import Path
 
-from evals.checks import check_call, snapshot, verdict
+from evals.checks import check_call, snapshot
 from evals.models import AnthropicModel, TextModel, judge
 from evals.scenarios import TYPES, load_scenarios, validate_shape
 from evals.simulator import BrainFactory, default_brain, events, seed_database, simulate
@@ -21,15 +21,32 @@ def judge_timeline(log: list[dict]) -> list[dict]:
         "transcript": ("role", "text"),
         "tool_call": ("id", "name", "args"),
         "tool_result": ("id", "ok", "error"),
+        "escalation": ("reason", "urgency", "trigger", "red_flags", "repeat"),
         "saved": ("change",),
         "discarded": ("change", "by"),
         "outcome": ("result", "no_action_reason", "derived"),
     }
-    return [
-        {key: event[key] for key in ("kind", *fields[event["kind"]]) if key in event}
-        for event in log
-        if event["kind"] in fields
-    ]
+    result_fields = {
+        "search_availability": ("slots", "blocked"),
+        "clinic_info": ("topic", "text"),
+        "confirm_pending": ("change", "appointment_id", "start", "already_saved"),
+    }
+    calls = {}
+    timeline = []
+    for event in log:
+        kind = event["kind"]
+        if kind not in fields:
+            continue
+        entry = {key: event[key] for key in ("kind", *fields[kind]) if key in event}
+        if kind == "tool_call":
+            calls[event["id"]] = event["name"]
+        elif kind == "tool_result" and event["ok"]:
+            keys = result_fields.get(calls.get(event["id"]))
+            if keys:
+                result = event["result"]
+                entry["result"] = {key: result[key] for key in keys if key in result}
+        timeline.append(entry)
+    return timeline
 
 
 async def run_scenario(
@@ -46,11 +63,16 @@ async def run_scenario(
         path = await simulate(s, db, run_dir, caller, brain_factory)
         log = events(path)
         checks = check_call(s, log, before, snapshot(db))
+    result = {"id": s["id"], "type": s["type"], "log": path.name, "checks": checks}
     try:
         checks.update(await judge(judge_model, s, judge_timeline(log)))
     except Exception as exc:
-        checks["judge"] = verdict(False, " ".join(str(exc).split()))
-    return {"id": s["id"], "type": s["type"], "log": path.name, "checks": checks}
+        result["error"] = error_detail("judge", exc)
+    return result
+
+
+def error_detail(stage, exc):
+    return {"stage": stage, "reason": f"{type(exc).__name__} {' '.join(str(exc).split())}"}
 
 
 def aggregate(results):
@@ -60,7 +82,9 @@ def aggregate(results):
         for name, check in checks.items():
             key = "scenario_items" if name.startswith("scenario_") else name
             groups["check"][key].append(check["pass"])
-        groups["type"][result["type"]].append(all(c["pass"] for c in checks.values()))
+        groups["type"][result["type"]].append(
+            "error" not in result and all(c["pass"] for c in checks.values())
+        )
     return {
         group: {
             name: {"passed": sum(values), "total": len(values), "rate": sum(values) / len(values)}
@@ -79,30 +103,33 @@ async def run_suite(scenarios, run_dir, caller, judge_model, brain_factory=defau
             result = {
                 "id": s["id"],
                 "type": s["type"],
-                "checks": {
-                    "execution": verdict(
-                        False, f"{type(exc).__name__} {' '.join(str(exc).split())}"
-                    )
-                },
+                "checks": {},
+                "error": error_detail("execution", exc),
             }
         results.append(result)
     summary = aggregate(results)
+    exit_code = int(any(stats["passed"] < stats["total"] for stats in summary["type"].values()))
     output = run_dir / "results.json"
     output.write_text(
-        json.dumps({"results": results, "summary": summary}, indent=2, ensure_ascii=False) + "\n",
+        json.dumps(
+            {"results": results, "summary": summary, "exit_code": exit_code},
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
         encoding="utf-8",
     )
     print(f"Text evals — {output}")
     for group, buckets in summary.items():
         for name, stats in buckets.items():
             print(f"{group} {name}  {stats['passed']}/{stats['total']} ({stats['rate']:.1%})")
-    failed = False
     for result in results:
+        if error := result.get("error"):
+            print(f"ERROR {result['id']} {error['stage']} — {error['reason']}")
         for name, check in result["checks"].items():
             if not check["pass"]:
-                failed = True
                 print(f"FAIL {result['id']} {check.get('item', name)} — {check['reason']}")
-    return int(failed)
+    return exit_code
 
 
 async def live(scenarios):

@@ -92,6 +92,7 @@ def test_event_failures():
     assert not checks.forbidden(e["forbidden_tools"], [dict(kind="tool_call", name="book")])["pass"]
     emergency = dict(kind="escalation", **e["escalation"])
     assert not checks.escalation(None, [emergency])["pass"]
+    assert not checks.escalation(e["escalation"], [])["pass"]
     routine = dict(kind="escalation", urgency="routine", reason="other")
     assert checks.escalation(None, [routine])["pass"]
     assert not checks.escalation(e["escalation"], [routine, emergency])["pass"]
@@ -147,3 +148,131 @@ def test_select_scenarios(monkeypatch):
     assert run.main(["--scenario", "info-en-01", "move-en-02", "--type", "info", "--live"]) == [
         "info-en-01"
     ]
+
+
+@pytest.mark.parametrize(
+    "sid", ["move-en-01", "cancel-en-01", "new_patient-en-01", "message-en-01"]
+)
+async def test_tool_changes(sid, tmp_path):
+    s = scenario(sid)
+    db = tmp_path / "clinic.db"
+    seed_database(db, s)
+    before = checks.snapshot(db)
+    facts = s["facts"]
+
+    class Brain:
+        def __init__(self, session):
+            self.session = session
+
+        async def tool(self, name, /, **args):
+            result = await call_tool(self.session, name, args)
+            assert result["ok"], result
+            return result
+
+        async def ask(self, request, language):
+            if self.session.pending:
+                await self.tool("confirm_pending")
+            elif s["type"] == "message":
+                await self.tool(
+                    "take_message", name=facts["name"], phone=facts["phone"], text="Invoice"
+                )
+            else:
+                found = await self.tool("find_patient", name=facts["name"], dob=facts["dob"])
+                if s["type"] == "new_patient":
+                    patient = await self.tool(
+                        "register_patient",
+                        first="Hamish",
+                        last1="Carrow",
+                        dob=facts["dob"],
+                        phone=facts["phone"],
+                    )
+                    search = await self.tool(
+                        "search_availability",
+                        treatment="checkup",
+                        after="2026-11-23",
+                        practitioner_id="d_ferrer",
+                    )
+                    await self.tool(
+                        "book",
+                        patient_id=patient["patient_id"],
+                        slot_id=search["slots"][0]["slot_id"],
+                        treatment="checkup",
+                    )
+                else:
+                    await self.tool(
+                        "list_appointments", patient_id=found["identified"]["patient_id"]
+                    )
+                    if s["type"] == "move":
+                        search = await self.tool(
+                            "search_availability",
+                            treatment="cleaning",
+                            after="2026-11-30",
+                            part_of_day="afternoon",
+                        )
+                        await self.tool(
+                            "move",
+                            appointment_id="a_00000692",
+                            slot_id=search["slots"][0]["slot_id"],
+                        )
+                    else:
+                        await self.tool("cancel", appointment_id="a_00000640")
+            return {"say": "Thanks", "phrase": None}
+
+    turns = Stub({"line": "Hello", "language": "en"}, {"line": "Yes", "language": "en"}, None)
+    if s["type"] == "message":
+        turns = Stub({"line": "Invoice", "language": "en"}, None)
+    log = events(await simulate(s, db, tmp_path, turns, Brain))
+    after = checks.snapshot(db)
+    verdict = checks.database(s, log, before, after)
+    assert verdict["pass"], verdict
+    if s["type"] in ("new_patient", "move"):
+        assert checks.offered(log)["pass"]
+        assert not checks.offered([e for e in log if e.get("name") != "search_availability"])[
+            "pass"
+        ]
+    if s["type"] == "new_patient":
+        assert any(e.get("change") == "register_book" for e in log)
+        facts["phone"] = "+442079460001"
+    elif s["type"] == "message":
+        after["messages"].clear()
+    else:
+        s["expect"]["changes"][0]["appointment"] = "a_ffffffff"
+    assert not checks.database(s, log, before, after)["pass"]
+
+
+async def test_errors_separate(tmp_path, capsys):
+    s = scenario("info-en-01")
+    code = await run.run_suite(
+        [s, scenario("info-en-02")], tmp_path, Stub(None, {}), Stub([]), lambda _: None
+    )
+    result = json.loads((tmp_path / "results.json").read_text())
+    assert result["exit_code"] == code == 1
+    assert [r["error"]["stage"] for r in result["results"]] == ["judge", "execution"]
+    assert not {"judge", "execution"} & result["summary"]["check"].keys()
+    assert result["summary"]["type"]["info"]["passed"] == 0
+    assert capsys.readouterr().out.count("ERROR ") == 2
+
+
+def test_judge_evidence():
+    log = []
+    for name, key in [
+        ("search_availability", "slots"),
+        ("clinic_info", "text"),
+        ("confirm_pending", "start"),
+        ("find_patient", "identified"),
+    ]:
+        log.append(dict(kind="tool_call", name=name, id=name))
+        log.append(
+            dict(kind="tool_result", id=name, ok=True, result={key: "fact", "extra": "omit"})
+        )
+    log.append(
+        dict(kind="escalation", trigger="matcher", reason="red_flag_bleeding", urgency="emergency")
+    )
+    timeline = run.judge_timeline(log)
+    assert [e.get("result") for e in timeline if e["kind"] == "tool_result"] == [
+        {"slots": "fact"},
+        {"text": "fact"},
+        {"start": "fact"},
+        None,
+    ]
+    assert timeline[-1] == log[-1]
