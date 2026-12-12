@@ -24,6 +24,7 @@ import fractions
 import hashlib
 import json
 import time
+import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
@@ -256,6 +257,21 @@ def get(port: int, path: str) -> dict:
     return json.loads(urllib.request.urlopen(f"http://localhost:{port}{path}", timeout=10).read())
 
 
+async def send_offer(port: int, pc: RTCPeerConnection) -> dict:
+    try:
+        return await asyncio.to_thread(
+            post, port, "/api/offer", {"sdp": pc.localDescription.sdp, "type": "offer"}
+        )
+    except urllib.error.HTTPError as error:
+        await pc.close()
+        if error.code not in (403, 429):
+            raise
+        raise SystemExit(
+            f"Call refused by /api/offer (HTTP {error.code}). Restart the local server with "
+            "HOST=127.0.0.1 TURNSTILE_DISABLED=1 CALLS_PER_VISITOR_PER_DAY=0 make run"
+        ) from None
+
+
 async def one_call(
     port: int, voice: str, lines: list[np.ndarray]
 ) -> tuple[str, list[float | None], Path]:
@@ -272,9 +288,7 @@ async def one_call(
             listening.append(asyncio.create_task(ear.listen(track)))
 
     await pc.setLocalDescription(await pc.createOffer())
-    answer = await asyncio.to_thread(
-        post, port, "/api/offer", {"sdp": pc.localDescription.sdp, "type": "offer"}
-    )
+    answer = await send_offer(port, pc)
     await pc.setRemoteDescription(RTCSessionDescription(answer["sdp"], answer["type"]))
 
     async def keepalive():

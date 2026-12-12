@@ -60,6 +60,10 @@ def clinic_now() -> datetime:
     return datetime.now(MADRID)
 
 
+def unlimited() -> bool:
+    return config.CALLS_PER_VISITOR_PER_DAY == 0 and config.TURNSTILE_DISABLED
+
+
 class DailyLimit:
     def __init__(self, clock: Callable[[], datetime] = clinic_now, capacity: int = 10000):
         self.clock = clock
@@ -70,6 +74,8 @@ class DailyLimit:
     def check(self, ip: str) -> datetime:
         """Return the Madrid admission time if there is quota."""
         now = self.clock().astimezone(MADRID)
+        if unlimited():
+            return now
         if self.day != now.date():
             self.day = now.date()
             self.counts.clear()
@@ -84,4 +90,5 @@ class DailyLimit:
 
     def charge(self, ip: str) -> None:
         """Charge after session creation with no await since the last check."""
-        self.counts[ip] = self.counts.get(ip, 0) + 1
+        if not unlimited():
+            self.counts[ip] = self.counts.get(ip, 0) + 1
