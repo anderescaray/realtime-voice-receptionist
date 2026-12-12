@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
-from app import config
+from app import clinic, config, prompt
 from app.negatives import find_negative
 from app.readback import check_readback
 from app.spoken import iso, spoken_datetime
@@ -38,19 +38,6 @@ from engine.store import (
 )
 
 GREETING_ES = "Hola, gracias por llamar a la clínica dental. ¿En qué le puedo ayudar?"
-
-# Placeholder until the per-call prompt exists (PLAN.md, "Per-call prompt").
-VOICE_TEST_INSTRUCTIONS = """\
-You answer the phone for a dental clinic. This is an audio test line: you have no
-diary and no tools yet, so never promise or confirm an appointment; if the caller
-wants one, say that booking by phone is coming soon and offer to answer a question.
-
-Speak Spanish unless the caller speaks English. Everything you write is read aloud
-by a speech engine, so reply in one or two short sentences of plain text: no lists,
-markdown, emoji or abbreviations. Write numbers, times and dates out in words.
-Never give medical advice; for severe pain, swelling with fever or trouble
-breathing, tell the caller to call 112.
-"""
 
 VALID_LANGUAGES: tuple[str, str] = ("es", "en")
 PROVISIONAL_PATIENT_ID = "p_new1"
@@ -261,10 +248,13 @@ class CallSession:
     now: datetime
     log_path: Path
     greeting: str = GREETING_ES
+    voice: str = field(default_factory=lambda: config.VOICE, kw_only=True)
     started_monotonic: float = field(default_factory=time.monotonic)
     finished: bool = False
     language: str = "es"
     control: CallControlLike | None = None
+    # Shielded hand-offs belong to the call even after Pipecat cancels their handlers.
+    brain_tasks: set[asyncio.Task] = field(default_factory=set, init=False, repr=False)
     settings: SessionSettings = field(default_factory=SessionSettings.from_config)
 
     # Per-call state looked up or created during this call (contracts §5.2).
@@ -339,6 +329,7 @@ class CallSession:
             now=call_now,
             log_path=calls_dir_path / f"{call_id}.jsonl",
             language=lang,
+            voice=info.get("voice", config.VOICE),
             control=control,
             settings=resolved_settings,
             _db_path=resolved_db,
@@ -370,8 +361,19 @@ class CallSession:
         """The call's currently staged change, if any."""
         return self._staging.pending
 
-    def instructions(self) -> str:
-        return VOICE_TEST_INSTRUCTIONS
+    def instructions(self, *, brain: bool = False) -> str:
+        if self.voice == "openai" and not brain:
+            return prompt.OPENAI_VOICE_ONLY
+        try:
+            catalogue = clinic.load_catalogue(self.db_path)
+        except clinic.CatalogueUnavailable:
+            catalogue = None
+        if brain:
+            return prompt.brain_prompt(self.now, self.language, catalogue)
+        if self.voice == "cascade":
+            return prompt.cascade_prompt(self.now, self.language, catalogue)
+        name = catalogue.site.name if catalogue else "the dental clinic"
+        return prompt.voice_prompt(self.language, name)
 
     def elapsed(self) -> float:
         return time.monotonic() - self.started_monotonic

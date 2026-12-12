@@ -11,6 +11,7 @@ the server, with a per-stage breakdown. Every model response logs `usage`
 import functools
 
 import pipecat.services.kokoro.tts as kokoro_tts
+from pipecat.adapters.llm.services.anthropic_adapter import AnthropicLLMAdapter
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
@@ -29,11 +30,24 @@ from pipecat.transports.base_transport import BaseTransport
 
 from app import config
 from app.session import CallSession
-from app.voice.common import UsageLogger, run_pipeline
+from app.voice.common import ClinicFunction, UsageLogger, clinic_tools, run_pipeline
 
 # kokoro-onnx loads a ~300 MB model per instance; share one across calls so a call
 # does not wait for it. Inference on a shared instance is safe (one ONNX session).
 kokoro_tts.Kokoro = functools.cache(kokoro_tts.Kokoro)
+
+
+class ClinicAdapter(AnthropicLLMAdapter):
+    def to_provider_tools_format(self, tools_schema):
+        converted = super().to_provider_tools_format(tools_schema)
+        for schema, tool in zip(tools_schema.standard_tools, converted, strict=True):
+            if isinstance(schema, ClinicFunction):
+                tool["input_schema"] = schema.parameters
+        return converted
+
+
+class ClinicLLM(AnthropicLLMService):
+    adapter_class = ClinicAdapter
 
 
 def make_stt():
@@ -68,6 +82,7 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
     session.log(
         "voice_config",
         voice="cascade",
+        voice_set=f"kokoro-{config.KOKORO_VOICE}".lower(),
         stt=config.DEEPGRAM_MODEL,
         stt_language="multi"
         if config.DEEPGRAM_MODEL.startswith("flux")
@@ -76,7 +91,7 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
         tts=f"kokoro:{config.KOKORO_VOICE}",
     )
     stt = make_stt()
-    llm = AnthropicLLMService(
+    llm = ClinicLLM(
         api_key=config.ANTHROPIC_API_KEY,
         settings=AnthropicLLMService.Settings(
             model=config.ANTHROPIC_MODEL,
@@ -86,7 +101,7 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
     )
     tts = make_tts()
 
-    context = LLMContext()
+    context = LLMContext(tools=clinic_tools(session))
     aggregators = LLMContextAggregatorPair(
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())
     )

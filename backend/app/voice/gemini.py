@@ -11,7 +11,7 @@ Costs: usage arrives as tokens split by modality (audio and text, in and out), l
 as service "s2s". On the Gemini API free tier the call is not billed, and Google may
 use what is sent to improve its products: scripted callers only, never patient data.
 
-No tools and no brain hand-off yet (PLAN.md, "Voice layers and brain hand-off").
+Clinic questions go through ask_clinic to a separate text brain.
 """
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -27,9 +27,10 @@ from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport
 
-from app import config
+from app import config, prompt
+from app.brain import Brain
 from app.session import CallSession
-from app.voice.common import UsageLogger, run_pipeline
+from app.voice.common import UsageLogger, ask_clinic_tool, run_pipeline
 
 # Gemini Live takes 16 kHz audio in and speaks at 24 kHz.
 IN_RATE, OUT_RATE = 16_000, 24_000
@@ -48,6 +49,7 @@ def make_llm(session: CallSession) -> GeminiLiveLLMService:
         raise RuntimeError("VOICE=gemini needs GOOGLE_API_KEY in .env")
     return GeminiLiveLLMService(
         api_key=config.GOOGLE_API_KEY,
+        tools=[ask_clinic_tool(session, Brain(session))],
         settings=GeminiLiveLLMService.Settings(
             model=f"models/{config.GEMINI_MODEL}",
             voice=config.GEMINI_VOICE,
@@ -61,11 +63,14 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
     session.log(
         "voice_config",
         voice="gemini",
+        voice_set=f"gemini-{config.GEMINI_VOICE}".lower(),
         s2s=config.GEMINI_MODEL,
         s2s_voice=config.GEMINI_VOICE,
     )
     llm = make_llm(session)
-    context = LLMContext(messages=[{"role": "user", "content": greeting_cue(session.greeting)}])
+    context = LLMContext()
+    if not prompt.GREETING_CLIP_ENABLED:
+        context.add_message({"role": "user", "content": greeting_cue(session.greeting)})
     aggregators = LLMContextAggregatorPair(
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())
     )
