@@ -29,7 +29,7 @@ from pipecat.transports.base_transport import BaseTransport
 
 from app import config
 from app.session import CallSession
-from app.voice.common import UsageLogger, run_pipeline
+from app.voice.common import UsageLogger, clinic_tools, run_pipeline
 
 # kokoro-onnx loads a ~300 MB model per instance; share one across calls so a call
 # does not wait for it. Inference on a shared instance is safe (one ONNX session).
@@ -68,6 +68,7 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
     session.log(
         "voice_config",
         voice="cascade",
+        voice_set=f"kokoro-{config.KOKORO_VOICE}".lower(),
         stt=config.DEEPGRAM_MODEL,
         stt_language="multi"
         if config.DEEPGRAM_MODEL.startswith("flux")
@@ -86,7 +87,7 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
     )
     tts = make_tts()
 
-    context = LLMContext()
+    context = LLMContext(tools=clinic_tools(session))
     aggregators = LLMContextAggregatorPair(
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())
     )
