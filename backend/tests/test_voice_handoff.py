@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pipecat.frames.frames import (
@@ -324,7 +324,8 @@ async def test_gemini_fragmented_negative(tmp_path):
     await send(2.6, ask_frame())
     assert s.last_caller_text.text == "No. Mejor el jueves."
     assert is_clear_negative(s.last_caller_text.text)
-    assert s.last_caller_text.t == 2.6 < 2.6 + config.CONFIRM_TRANSCRIPT_WAIT_SECS
+    timing = next(e for e in read_events(s) if e["kind"] == "ask_clinic_timing")
+    assert s.last_caller_text.t <= timing["ask_t"]
     await send(3, LLMContextUserTurnFrame(text="ignored", timestamp=""))
     await obs.close()
     finals = [e for e in read_events(s) if e["kind"] == "transcript"]
@@ -391,3 +392,77 @@ async def test_cascade_multiple_finals_share_segment(tmp_path):
     assert read_events(s)[-1]["echo"]
     assert s.last_caller_text.text == "Sí"
     await obs.close()
+
+
+async def test_gemini_negative_after_cough(tmp_path):
+    session = make_session(tmp_path, voice="gemini")
+    obs, send = observer(session)
+    await send(1, VADUserStartedSpeakingFrame())
+    await send(1.3, VADUserStoppedSpeakingFrame())
+    cough = obs.turn
+    await send(1.8, VADUserStartedSpeakingFrame())
+    await send(2.2, TranscriptionFrame("No.", "", ""), FrameDirection.UPSTREAM)
+    await send(2.6, VADUserStoppedSpeakingFrame())
+    await send(2.7, ask_frame())
+    assert session.last_caller_text.text == "No."
+    assert obs.open_segments == [cough]
+    obs.missing(cough)
+    await obs.close()
+    transcript, timing = read_events(session)[1:]
+    assert transcript["speech"] == [1.8, 2.6]
+    assert timing["delay_secs"] == 0
+
+
+async def test_hangup_drains_shielded_brain_before_finish(tmp_path, monkeypatch):
+    import asyncio
+
+    from app.brain import Brain
+
+    session = make_session(tmp_path, voice="gemini")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def reply(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return {"content": [{"type": "text", "text": "Done"}]}
+
+    tool = common.ask_clinic_tool(session, Brain(session, llm=SimpleNamespace(reply=reply)))
+    handlers = {}
+    transport = Mock()
+    transport.event_handler.side_effect = lambda name: lambda fn: handlers.setdefault(name, fn)
+    runner = AsyncMock()
+    worker = AsyncMock()
+
+    async def run():
+        handler = asyncio.create_task(
+            tool.handler(
+                SimpleNamespace(
+                    arguments={"request": "hours", "language": "es"}, result_callback=AsyncMock()
+                )
+            )
+        )
+        await started.wait()
+        worker.cancel.side_effect = handler.cancel
+        await handlers["on_client_disconnected"](transport, None)
+        with pytest.raises(asyncio.CancelledError):
+            await handler
+        # The reply can only arrive after the runner returns to pipeline cleanup.
+        asyncio.get_running_loop().call_soon(release.set)
+
+    runner.run.side_effect = run
+    monkeypatch.setattr(common, "WorkerRunner", Mock(return_value=runner))
+    monkeypatch.setattr(common, "PipelineWorker", Mock(return_value=worker))
+    await common.run_pipeline(transport, session, Mock(), Mock(), greet=AsyncMock(), usage=Mock())
+    assert read_events(session)[-1]["kind"] == "brain_reply"
+    session.finish()
+    await asyncio.sleep(0)
+    assert not session.brain_tasks
+    assert [e["kind"] for e in read_events(session)] == [
+        "call_started",
+        "brain_request",
+        "caller_hung_up",
+        "brain_reply",
+        "outcome",
+        "call_ended",
+    ]
