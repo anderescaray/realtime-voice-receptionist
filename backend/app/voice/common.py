@@ -62,9 +62,6 @@ def control_for(session: CallSession):
 def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
     control = control_for(session)
 
-    # Keep a strong reference if barge-in cancels the Pipecat handler.
-    running: set[asyncio.Task] = set()
-
     async def handle(params: FunctionCallParams):
         language = session.language
         try:
@@ -73,8 +70,8 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
             session.set_language(language)
             with control.busy("brain"):
                 task = asyncio.create_task(brain.ask(args["request"], language))
-                running.add(task)
-                task.add_done_callback(running.discard)
+                session.brain_tasks.add(task)
+                task.add_done_callback(session.brain_tasks.discard)
                 result = await asyncio.shield(task)
         except Exception as exc:
             result = unavailable(session, language, exc)
@@ -250,4 +247,8 @@ async def run_pipeline(
         await runner.run()
     finally:
         cap.cancel()
-        await transcripts.close()
+        try:
+            await transcripts.close()
+        finally:
+            # The server finishes the session and closes its database on return.
+            await asyncio.gather(*session.brain_tasks, return_exceptions=True)

@@ -57,9 +57,12 @@ class Transcripts(BaseObserver):
         if isinstance(frame, TranscriptionFrame):
             if not frame.text.strip():
                 return
-            # A late final can belong to a prior segment. Further STT finals
-            # share the current segment even after its first final was logged.
-            turn = self.open_segments[0] if self.open_segments else self.turn
+            # Only cascade STT finals can lag behind a newer speech segment.
+            # Gemini streams fragments of the current turn even when an earlier
+            # VAD segment (for example a cough) never produced text.
+            turn = self.turn
+            if self.session.voice == "cascade" and self.open_segments:
+                turn = self.open_segments[0]
             if self.session.voice != "gemini":
                 await self.caller(turn, frame.text, frame.language, now)
             elif data.direction == FrameDirection.UPSTREAM:

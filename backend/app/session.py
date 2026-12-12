@@ -253,6 +253,8 @@ class CallSession:
     finished: bool = False
     language: str = "es"
     control: CallControlLike | None = None
+    # Shielded hand-offs belong to the call even after Pipecat cancels their handlers.
+    brain_tasks: set[asyncio.Task] = field(default_factory=set, init=False, repr=False)
     settings: SessionSettings = field(default_factory=SessionSettings.from_config)
 
     # Per-call state looked up or created during this call (contracts §5.2).
