@@ -28,7 +28,7 @@ def verifier(monkeypatch, tmp_path):
 
     async def negotiate(body, callback):
         assert "turnstile_token" not in body.request_data
-        await callback(Mock(pc_id="peer"))
+        await callback(Mock(pc_id="peer", disconnect=AsyncMock()))
         return {"pc_id": "peer"}
 
     monkeypatch.setattr(server.webrtc, "handle_web_request", AsyncMock(side_effect=negotiate))
@@ -36,7 +36,7 @@ def verifier(monkeypatch, tmp_path):
     return fake
 
 
-async def post(token=None, peer="127.0.0.1"):
+async def post(token=None, peer="127.0.0.1", *, data=None):
     transport = httpx.ASGITransport(app=server.app, client=(peer, 123))
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         return await client.post(
@@ -44,7 +44,9 @@ async def post(token=None, peer="127.0.0.1"):
             json={
                 "sdp": "fake",
                 "type": "offer",
-                "request_data": {"language": "en", "turnstile_token": token},
+                "request_data": data
+                if data is not None
+                else {"language": "en", "turnstile_token": token},
             },
             headers={"X-Forwarded-For": "192.0.2.9, 192.0.2.1"},
         )
@@ -95,14 +97,16 @@ def test_bound_and_midnight(monkeypatch):
     now = NOW
     limit = admission.DailyLimit(lambda: now, capacity=2)
     for ip in ("a", "b", "a"):
-        limit.check(ip, admit=True)
+        limit.check(ip)
+        limit.charge(ip)
     for ip in ("c", "a"):
         with pytest.raises(HTTPException) as exc:
-            limit.check(ip, admit=True)
+            limit.check(ip)
         assert exc.value.status_code == 429
     assert len(limit.counts) == 2
     now += timedelta(minutes=1)
-    limit.check("a", admit=True)
+    limit.check("a")
+    limit.charge("a")
     assert limit.counts == {"a": 1}
 
 
@@ -119,6 +123,8 @@ async def test_cap(tmp_path, monkeypatch, logged):
         try:
             await asyncio.Future()
         finally:
+            await asyncio.sleep(0)
+            session.log("caller_hung_up")
             cancelled.set()
 
     monkeypatch.setattr(server.voice, "run_call", stuck)
@@ -132,3 +138,43 @@ async def test_cap(tmp_path, monkeypatch, logged):
     finish.assert_called_once()
     events = [json.loads(line)["kind"] for line in session.log_path.read_text().splitlines()]
     assert events.count("call_cap_reached") == 1
+    assert events[-3:] == ["caller_hung_up", "outcome", "call_ended"]
+
+
+async def test_public_config(verifier, monkeypatch):
+    monkeypatch.setattr(config, "TURNSTILE_SITE_KEY", "public")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=server.app), base_url="http://test"
+    ) as client:
+        for disabled in (True, False):
+            monkeypatch.setattr(config, "TURNSTILE_DISABLED", disabled)
+            response = await client.get("/api/call-config")
+            assert response.json() == {"disabled": disabled, "siteKey": "public"}
+
+
+@pytest.mark.parametrize(
+    "data", [[], "bad", {"language": []}, {"language": {}}, {"language": "fr"}]
+)
+async def test_language_fallback(verifier, monkeypatch, data):
+    monkeypatch.setattr(config, "TURNSTILE_DISABLED", True)
+    assert (await post(data=data)).status_code == 200
+    assert server.ACTIVE["peer"].language == "es"
+
+
+async def test_session_failure_keeps_quota(verifier, monkeypatch):
+    verifier.return_value = True
+    with monkeypatch.context() as patch:
+        patch.setattr(CallSession, "start", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            await post("first")
+    assert server.limit.counts == {}
+    assert (await post("second")).status_code == 200
+    assert server.ACTIVE["peer"].language == "en"
+
+
+async def test_ipv6_prefix(verifier):
+    verifier.return_value = True
+    assert (await post("one", "2001:db8::1")).status_code == 200
+    verifier.assert_awaited_with("one", "2001:db8::1")
+    assert (await post("two", "2001:db8::abcd")).status_code == 429
+    assert (await post("three", "2001:db8:0:1::1")).status_code == 200
