@@ -26,6 +26,31 @@ afterEach(() => {
 });
 
 describe("CallPanel", () => {
+  it.each(["en", "es"] as const)("shows the daily limit in %s", async (lang) => {
+    const user = userEvent.setup();
+    vi.stubGlobal("RTCPeerConnection", class {
+      iceGatheringState = "complete";
+      localDescription = { sdp: "x", type: "offer" };
+      addTransceiver = vi.fn();
+      createDataChannel = () => ({ addEventListener: vi.fn() });
+      addEventListener = vi.fn();
+      setLocalDescription = vi.fn();
+      createOffer = vi.fn();
+      close = vi.fn();
+    });
+    const offer = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ detail: "daily_limit" }, { status: 429 }));
+    vi.stubGlobal("fetch", offer);
+    render(<CallPanel lang={lang} />);
+    await user.click(screen.getByTestId("call-understand"));
+    await user.click(screen.getByTestId("call-main-button"));
+    await waitFor(() => expect(screen.getByTestId("call-status"))
+      .toHaveTextContent(lang === "es" ? /Vuelve mañana/ : /try again tomorrow/));
+    expect(JSON.parse(String(offer.mock.calls[0][1].body)).request_data)
+      .toEqual({ language: lang, turnstile_token: "offline-token" });
+    vi.unstubAllGlobals();
+  });
+
   it("does not call getUserMedia on render, checkbox tick, or before enabled click", async () => {
     const user = userEvent.setup();
     render(<CallPanel lang="es" reviewDays={7} />);

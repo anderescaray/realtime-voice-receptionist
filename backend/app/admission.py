@@ -1,0 +1,78 @@
+"""Single-process admission checks for browser calls."""
+
+from collections.abc import Callable
+from datetime import datetime
+from ipaddress import ip_address
+
+import httpx
+from fastapi import HTTPException, Request
+
+from app import config
+from engine.store import MADRID
+
+
+def visitor_ip(request: Request) -> str:
+    peer = request.client.host if request.client else "unknown"
+    if peer in config.TRUSTED_PROXIES:
+        # Same-host Caddy appends the direct client at the right edge.
+        forwarded = request.headers.getlist("x-forwarded-for")
+        if forwarded:
+            peer = forwarded[-1].split(",")[-1].strip()
+    try:
+        if "%" in peer:
+            raise ValueError
+        address = ip_address(peer)
+        return str(getattr(address, "ipv4_mapped", None) or address)
+    except ValueError:
+        raise HTTPException(403, "invalid_client") from None
+
+
+async def siteverify(token: str, ip: str) -> bool:
+    async with httpx.AsyncClient(timeout=5) as client:
+        response = await client.post(
+            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+            data={"secret": config.TURNSTILE_SECRET_KEY, "response": token, "remoteip": ip},
+        )
+        response.raise_for_status()
+        result = response.json()
+        return isinstance(result, dict) and result.get("success") is True
+
+
+async def check_token(token: object, ip: str) -> None:
+    if config.TURNSTILE_DISABLED:
+        return
+    if config.TURNSTILE_SECRET_KEY and isinstance(token, str) and 0 < len(token) <= 2048:
+        try:
+            if await siteverify(token, ip):
+                return
+        except (httpx.HTTPError, ValueError):
+            pass
+    raise HTTPException(403, "turnstile_failed")
+
+
+def clinic_now() -> datetime:
+    return datetime.now(MADRID)
+
+
+class DailyLimit:
+    def __init__(self, clock: Callable[[], datetime] = clinic_now, capacity: int = 10000):
+        self.clock = clock
+        self.capacity = capacity
+        self.day = None
+        self.counts: dict[str, int] = {}
+
+    def check(self, ip: str, *, admit: bool = False) -> datetime:
+        """Check and optionally charge without yielding to another offer."""
+        now = self.clock().astimezone(MADRID)
+        if self.day != now.date():
+            self.day = now.date()
+            self.counts.clear()
+        count = self.counts.get(ip, 0)
+        # Never evict an admitted visitor and accidentally grant extra calls.
+        if count >= config.CALLS_PER_VISITOR_PER_DAY or (
+            not count and len(self.counts) >= self.capacity
+        ):
+            raise HTTPException(429, "daily_limit")
+        if admit:
+            self.counts[ip] = count + 1
+        return now

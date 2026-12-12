@@ -16,6 +16,7 @@ export type CallPhase =
 
 export type StartCallOptions = {
   language: LangCode;
+  turnstileToken?: string;
   deps: WebRtcDeps;
   onPhase: (phase: CallPhase, detail?: string) => void;
   /** Fired as soon as the session object exists so the UI can hang up while connecting. */
@@ -197,7 +198,7 @@ export async function startVoiceCall(options: StartCallOptions): Promise<VoiceCa
         body: JSON.stringify({
           sdp: pc.localDescription!.sdp,
           type: pc.localDescription!.type,
-          request_data: { language },
+          request_data: { language, turnstile_token: options.turnstileToken },
         }),
       });
     } catch {
@@ -209,7 +210,7 @@ export async function startVoiceCall(options: StartCallOptions): Promise<VoiceCa
       if (closed) return publicHandle;
       const shouldNotify = !closed;
       cleanup();
-      if (shouldNotify) onPhase("error", "server-error");
+      if (shouldNotify) onPhase("error", res.status === 429 ? "daily-limit" : "server-error");
       return publicHandle;
     }
 
