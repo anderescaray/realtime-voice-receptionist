@@ -9,7 +9,6 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 
-from pipecat.adapters.llm.schemas.direct_function import tool_options
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.frames.frames import MetricsFrame
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTSUsageMetricsData
@@ -63,7 +62,9 @@ def control_for(session: CallSession):
 def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
     control = control_for(session)
 
-    @tool_options(cancel_on_interruption=False)
+    # Keep a strong reference if barge-in cancels the Pipecat handler.
+    running: set[asyncio.Task] = set()
+
     async def handle(params: FunctionCallParams):
         language = session.language
         try:
@@ -71,7 +72,10 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
             language = args["language"]
             session.set_language(language)
             with control.busy("brain"):
-                result = await brain.ask(args["request"], language)
+                task = asyncio.create_task(brain.ask(args["request"], language))
+                running.add(task)
+                task.add_done_callback(running.discard)
+                result = await asyncio.shield(task)
         except Exception as exc:
             result = unavailable(session, language, exc)
         await params.result_callback(result)
