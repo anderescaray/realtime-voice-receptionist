@@ -338,10 +338,21 @@ def validate_shape(s: dict) -> list[str]:
     if s.get("fixture") != "default":
         problems.append(f"fixture must be 'default', got {s.get('fixture')!r}")
 
-    # Stricter than contracts.md §12 on purpose: every EV-01 scenario runs on the plain default
-    # seed. Accept the override shape here once a scenario needs one.
-    if s.get("overrides") != []:
-        problems.append(f"overrides must be [], got {s.get('overrides')!r}")
+    overrides = s.get("overrides")
+    if not isinstance(overrides, list):
+        problems.append("overrides must be a list")
+    else:
+        for entry in overrides:
+            if not (
+                isinstance(entry, dict)
+                and set(entry) == {"absent", "from", "to"}
+                and isinstance(entry["absent"], str)
+                and _PRACTITIONER_ID_RE.fullmatch(entry["absent"])
+                and _is_valid_date_str(str(entry["from"]))
+                and _is_valid_date_str(str(entry["to"]))
+                and str(entry["from"]) <= str(entry["to"])
+            ):
+                problems.append(f"invalid absence override: {entry!r}")
 
     for field in ("persona", "goal"):
         if not _is_nonempty_str(s.get(field)):

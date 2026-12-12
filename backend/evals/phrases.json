@@ -1,0 +1,34 @@
+{
+  "greeting": {
+    "es": "Hola, ha llamado a {clinic_name}. Soy un asistente de inteligencia artificial y esta llamada se graba. ¿En qué puedo ayudarle?",
+    "en": "Hello, you've reached {clinic_name}. I'm an AI assistant, and this call is recorded. How can I help you?"
+  },
+  "emergency": {
+    "es": "En caso de dificultad para respirar, hinchazón con fiebre, un golpe fuerte en la cara o la boca, o una hemorragia que no para, llame ahora al uno uno dos o vaya a urgencias.",
+    "en": "If you have trouble breathing, swelling with fever, a hard blow to the face or mouth, or bleeding that won't stop, call one one two now or go to an emergency department."
+  },
+  "recover": {
+    "es": "Perdone, un segundo.",
+    "en": "Sorry, one moment."
+  },
+  "hold": {
+    "es": "Un momento, lo estoy mirando.",
+    "en": "One moment, I'm checking."
+  },
+  "still_there": {
+    "es": "¿Sigue ahí?",
+    "en": "Are you still there?"
+  },
+  "technical_close": {
+    "es": "Lo siento, tenemos un problema técnico. Puede llamar a la clínica al {clinic_phone}. En caso de urgencia, llame al uno uno dos. Hasta luego.",
+    "en": "I'm sorry, we're having a technical problem. You can call the clinic on {clinic_phone}. If it's urgent, call one one two. Goodbye."
+  },
+  "cap_close": {
+    "es": "Tenemos que terminar la llamada. Si necesita algo más, vuelva a llamar. Gracias, hasta luego.",
+    "en": "We need to end the call now. If you need anything else, please call again. Thank you, goodbye."
+  },
+  "idle_close": {
+    "es": "Como no le oigo, voy a colgar. Vuelva a llamar cuando quiera. Hasta luego.",
+    "en": "I can't hear you, so I'll hang up now. Please call again any time. Goodbye."
+  }
+}
