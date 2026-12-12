@@ -46,6 +46,12 @@ TASKS: set[asyncio.Task] = set()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     voice.load(config.VOICE)
+    if config.CALLS_PER_VISITOR_PER_DAY < 0:
+        raise RuntimeError("CALLS_PER_VISITOR_PER_DAY cannot be negative")
+    if config.CALLS_PER_VISITOR_PER_DAY == 0:
+        if not config.TURNSTILE_DISABLED:
+            raise RuntimeError("CALLS_PER_VISITOR_PER_DAY=0 requires TURNSTILE_DISABLED=1")
+        logger.warning("Daily call limit disabled for local development")
     if config.TURNSTILE_DISABLED:
         logger.warning("Turnstile disabled for local development")
     if config.VOICE == "cascade":
@@ -110,6 +116,7 @@ async def health():
         "ok": True,
         "voice": config.VOICE,
         "active_calls": len(ACTIVE),
+        "daily_limit": "off" if admission.unlimited() else "on",
         "turnstile": "off" if config.TURNSTILE_DISABLED else "on",
     }
 

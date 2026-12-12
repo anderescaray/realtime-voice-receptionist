@@ -88,6 +88,7 @@ async def test_local(verifier, monkeypatch):
     async with server.lifespan(server.app):
         warning.assert_called_once()
         assert (await server.health())["turnstile"] == "off"
+        assert (await server.health())["daily_limit"] == "on"
         assert (await post()).status_code == 200
         verifier.assert_not_called()
 
@@ -178,3 +179,29 @@ async def test_ipv6_prefix(verifier):
     verifier.assert_awaited_with("one", "2001:db8::1")
     assert (await post("two", "2001:db8::abcd")).status_code == 429
     assert (await post("three", "2001:db8:0:1::1")).status_code == 200
+
+
+async def test_zero_limit_requires_local_mode(verifier, monkeypatch):
+    monkeypatch.setattr(config, "CALLS_PER_VISITOR_PER_DAY", 0)
+    monkeypatch.setattr(config, "VOICE", "none")
+    with pytest.raises(
+        RuntimeError, match="CALLS_PER_VISITOR_PER_DAY=0 requires TURNSTILE_DISABLED=1"
+    ):
+        async with server.lifespan(server.app):
+            pytest.fail("unlimited public server started")
+
+
+async def test_unlimited_local_calls(verifier, monkeypatch):
+    monkeypatch.setattr(config, "CALLS_PER_VISITOR_PER_DAY", 0)
+    monkeypatch.setattr(config, "TURNSTILE_DISABLED", True)
+    monkeypatch.setattr(config, "VOICE", "none")
+    warning = Mock()
+    monkeypatch.setattr(server.logger, "warning", warning)
+    async with server.lifespan(server.app):
+        warning.assert_any_call("Daily call limit disabled for local development")
+        assert (await server.health())["daily_limit"] == "off"
+        for _ in range(30):
+            assert (await post()).status_code == 200
+        assert server.limit.counts == {}
+        assert server.run_call.call_count == 30
+        verifier.assert_not_called()
