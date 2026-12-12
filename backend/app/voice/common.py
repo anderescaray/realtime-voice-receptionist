@@ -9,6 +9,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 
+from pipecat.adapters.llm.schemas.direct_function import tool_options
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.frames.frames import MetricsFrame
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTSUsageMetricsData
@@ -62,6 +63,7 @@ def control_for(session: CallSession):
 def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
     control = control_for(session)
 
+    @tool_options(cancel_on_interruption=False)
     async def handle(params: FunctionCallParams):
         language = session.language
         try:
@@ -95,24 +97,37 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
     )
 
 
+class ClinicFunction(FunctionSchema):
+    """Keep the original schema, including constraints Pipecat does not model."""
+
+    def __init__(self, spec, handler):
+        self.parameters = spec["parameters"]
+        super().__init__(
+            name=spec["name"],
+            description=spec["description"],
+            properties=self.parameters["properties"],
+            required=self.parameters["required"],
+            handler=handler,
+        )
+
+    def to_default_dict(self):
+        return dict(name=self.name, description=self.description, parameters=self.parameters)
+
+
 def clinic_tools(session: CallSession) -> list[FunctionSchema]:
     control = control_for(session)
 
     async def handle(params: FunctionCallParams):
         with control.busy(params.function_name):
-            result = await tools.call_tool(session, params.function_name, dict(params.arguments))
+            result = await tools.call_tool(
+                session,
+                params.function_name,
+                dict(params.arguments),
+                tool_call_id=params.tool_call_id,
+            )
         await params.result_callback(result)
 
-    return [
-        FunctionSchema(
-            name=s["name"],
-            description=s["description"],
-            properties=s["parameters"]["properties"],
-            required=s["parameters"]["required"],
-            handler=handle,
-        )
-        for s in tools.tools_for_session(session)
-    ]
+    return [ClinicFunction(spec, handle) for spec in tools.tools_for_session(session)]
 
 
 class UsageLogger(BaseObserver):

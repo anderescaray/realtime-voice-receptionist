@@ -12,7 +12,9 @@ from app.session import CallSession
 
 
 class BrainLLM(Protocol):
-    async def reply(self, system: str, messages: list[dict], specs: list[dict]) -> dict:
+    async def reply(
+        self, system: str, messages: list[dict], specs: list[dict], *, tool_choice: dict
+    ) -> dict:
         """Return Anthropic-style content blocks and optional usage."""
         ...
 
@@ -21,12 +23,13 @@ class AnthropicBrain:
     def __init__(self):
         self.client = AsyncAnthropic(api_key=config.ANTHROPIC_API_KEY)
 
-    async def reply(self, system, messages, specs):
+    async def reply(self, system, messages, specs, *, tool_choice):
         reply = await self.client.messages.create(
             model=config.ANTHROPIC_MODEL,
             max_tokens=1024,
             system=system,
             messages=messages,
+            tool_choice=tool_choice,
             tools=[
                 dict(name=s["name"], description=s["description"], input_schema=s["parameters"])
                 for s in specs
@@ -70,7 +73,9 @@ class Brain:
         remaining = 6
         phrase = None
         while True:
-            reply = await self.llm.reply(system, messages, specs if remaining else [])
+            reply = await self.llm.reply(
+                system, messages, specs, tool_choice={"type": "auto" if remaining else "none"}
+            )
             if usage := reply.get("usage"):
                 self.session.log(
                     "usage",
@@ -92,17 +97,35 @@ class Brain:
                 return {"say": say, "phrase": phrase}
             if not remaining:
                 raise ValueError("tools disabled")
-            results = []
-            for call in calls:
+            # Keep a valid transcript even if cancellation lands midway through a
+            # parallel batch. Replace the provisional note on successful completion.
+            results = [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": call["id"],
+                    "content": "Interrupted. Outcome unknown.",
+                    "is_error": True,
+                }
+                for call in calls
+            ]
+            messages.append({"role": "user", "content": results})
+            self.history = [
+                *messages,
+                {
+                    "role": "assistant",
+                    "content": "Request interrupted. Check completed tool results before retrying.",
+                },
+            ]
+            for call, entry in zip(calls, results, strict=True):
                 if remaining:
                     remaining -= 1
-                    result = await tools.call_tool(self.session, call["name"], call["input"])
+                    result = await tools.call_tool(
+                        self.session, call["name"], call["input"], tool_call_id=call["id"]
+                    )
                     if result.get("emergency_phrase_played"):
                         phrase = "emergency"
                     content = json.dumps(result, ensure_ascii=False)
                 else:
                     content = "Tool limit reached. Answer now."
-                results.append(
-                    {"type": "tool_result", "tool_use_id": call["id"], "content": content}
-                )
-            messages.append({"role": "user", "content": results})
+                entry["content"] = content
+                entry.pop("is_error")

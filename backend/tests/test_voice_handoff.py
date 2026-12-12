@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from pipecat.frames.frames import (
@@ -31,14 +31,15 @@ async def test_gemini(monkeypatch, tmp_path):
 
     monkeypatch.setattr(config, "GOOGLE_API_KEY", "fake")
     monkeypatch.setattr(gemini, "Brain", lambda s: SimpleNamespace(ask=ask))
-    service = Mock()
-    monkeypatch.setattr(gemini, "GeminiLiveLLMService", service)
-    gemini.make_llm(session)
-    (tool,) = service.call_args.kwargs["tools"]
+    service = gemini.make_llm(session)
+    service._sync_registered_tool_handlers(None)
+    (tool,) = service._tools_from_init.standard_tools
+    registered = service._functions["ask_clinic"]
+    assert not registered.cancel_on_interruption
     assert tool.name == "ask_clinic"
     assert tool.required == ["request", "language"]
     callback = AsyncMock()
-    await tool.handler(
+    await registered.handler(
         SimpleNamespace(arguments={"request": "hours", "language": "en"}, result_callback=callback)
     )
     callback.assert_awaited_once_with(result)
@@ -51,21 +52,36 @@ async def test_cascade(monkeypatch, tmp_path):
     session = make_session(tmp_path, voice="cascade")
     schemas = common.clinic_tools(session)
     assert [s.name for s in schemas] == [s["name"] for s in tools.tools_for_session(session)]
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    from app.voice.cascade import ClinicLLM
+
+    converted = ClinicLLM.adapter_class().from_standard_tools(LLMContext(tools=schemas).tools)
+    assert converted == [
+        dict(name=s["name"], description=s["description"], input_schema=s["parameters"])
+        for s in tools.tools_for_session(session)
+    ]
     real = tools.call_tool
 
-    async def check(s, name, args):
+    async def check(s, name, args, *, tool_call_id):
         assert s.control.is_busy
         with s.control.busy("nested"):
             assert s.control.is_busy
         assert s.control.is_busy
-        return await real(s, name, args)
+        return await real(s, name, args, tool_call_id=tool_call_id)
 
     monkeypatch.setattr(tools, "call_tool", check)
     callback = AsyncMock()
     tool = next(t for t in schemas if t.name == "discard_pending")
     await tool.handler(
-        SimpleNamespace(function_name=tool.name, arguments={}, result_callback=callback)
+        SimpleNamespace(
+            function_name=tool.name,
+            tool_call_id="provider-id",
+            arguments={},
+            result_callback=callback,
+        )
     )
+    assert [e["id"] for e in read_events(session) if "id" in e] == ["provider-id"] * 2
     assert callback.await_args.args[0]["error"] == "nothing_pending"
     assert not session.control.is_busy
 
@@ -177,3 +193,56 @@ async def test_timing(tmp_path):
         )
     }
     assert report([])["max_secs"] is None
+
+
+@pytest.mark.parametrize("failure", ["cancel", "timeout", "error"])
+async def test_interrupted_brain_retains_completed_tools(tmp_path, failure):
+    import asyncio
+
+    from app.brain import Brain
+
+    session = make_session(tmp_path, voice="gemini")
+    waiting = asyncio.Event()
+    fake = AsyncMock()
+
+    async def reply(system, messages, specs, *, tool_choice):
+        if len(messages) == 1:
+            return {
+                "content": [dict(type="tool_use", id="provider", name="discard_pending", input={})]
+            }
+        if len(messages) == 3:
+            waiting.set()
+            if failure == "cancel":
+                await asyncio.Event().wait()
+            if failure == "timeout":
+                raise TimeoutError
+            raise ValueError
+        return {"content": [dict(type="text", text="OK")]}
+
+    fake.reply.side_effect = reply
+    brain = Brain(session, llm=fake)
+    tool = common.ask_clinic_tool(session, brain)
+    callback = AsyncMock()
+    task = asyncio.create_task(
+        tool.handler(
+            SimpleNamespace(
+                arguments=dict(request="discard", language="en"), result_callback=callback
+            )
+        )
+    )
+    if failure == "cancel":
+        await waiting.wait()
+        assert session.control.is_busy
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await task
+        assert callback.await_args.args[0]["error"] == "brain_unavailable"
+    assert not session.control.is_busy
+    assert [e["id"] for e in read_events(session) if "id" in e] == ["provider"] * 2
+    assert (await brain.ask("again", "en"))["say"] == "OK"
+    history = fake.reply.call_args.args[1]
+    assert history[2]["content"][0]["tool_use_id"] == "provider"
+    assert "nothing_pending" in history[2]["content"][0]["content"]
+    assert history[3]["role"] == "assistant" and "interrupted" in history[3]["content"]

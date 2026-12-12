@@ -56,16 +56,27 @@ async def test_loop_history_and_phrase(tmp_path):
 async def test_batch_cap(tmp_path):
     session = make_session(tmp_path)
     fake = AsyncMock()
-    fake.reply.side_effect = [
-        {
-            "content": [
-                dict(type="tool_use", id=str(i), name="discard_pending", input={}) for i in range(8)
-            ]
-        },
-        ANSWER,
-    ]
+    replies = iter(
+        [
+            {
+                "content": [
+                    dict(type="tool_use", id=str(i), name="discard_pending", input={})
+                    for i in range(8)
+                ]
+            },
+            ANSWER,
+        ]
+    )
+
+    async def reply(system, messages, specs, *, tool_choice):
+        if any(isinstance(m["content"], list) for m in messages) and not specs:
+            raise ValueError("tool history requires tools")
+        return next(replies)
+
+    fake.reply.side_effect = reply
     assert (await Brain(session, llm=fake).ask("test", "es"))["say"] == "Vale."
-    assert fake.reply.call_args.args[2] == []
+    assert fake.reply.call_args.args[2] == fake.reply.call_args_list[0].args[2]
+    assert fake.reply.call_args.kwargs["tool_choice"] == {"type": "none"}
     assert sum(e["kind"] == "tool_call" for e in read_events(session)) == 6
 
 
@@ -76,7 +87,7 @@ async def test_failure(tmp_path, monkeypatch, language, timeout):
     if timeout:
         monkeypatch.setattr(config, "BRAIN_TIMEOUT_SECS", 0)
 
-        async def block(*args):
+        async def block(*args, **kwargs):
             await asyncio.Event().wait()
 
         fake.reply.side_effect = block
