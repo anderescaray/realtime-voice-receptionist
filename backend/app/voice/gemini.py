@@ -27,7 +27,7 @@ from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport
 
-from app import config
+from app import config, prompt
 from app.brain import Brain
 from app.session import CallSession
 from app.voice.common import UsageLogger, ask_clinic_tool, run_pipeline
@@ -68,9 +68,9 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
         s2s_voice=config.GEMINI_VOICE,
     )
     llm = make_llm(session)
-    context = LLMContext(
-        messages=[{"role": "user", "content": greeting_cue(session.greeting)}],
-    )
+    context = LLMContext()
+    if not prompt.GREETING_CLIP_ENABLED:
+        context.add_message({"role": "user", "content": greeting_cue(session.greeting)})
     aggregators = LLMContextAggregatorPair(
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())
     )

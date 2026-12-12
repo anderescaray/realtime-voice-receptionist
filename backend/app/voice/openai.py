@@ -39,7 +39,7 @@ from pipecat.services.openai.live.llm import OpenAILiveLLMService
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
-from app import config
+from app import config, prompt
 from app.session import CallSession
 from app.voice.common import UsageLogger, run_pipeline
 
@@ -77,6 +77,8 @@ def greeting_cue(greeting: str) -> str:
 
 def make_context(session: CallSession) -> LLMContext:
     """Starting context with a trailing developer message so the model opens the call."""
+    if prompt.GREETING_CLIP_ENABLED:
+        return LLMContext()
     return LLMContext(messages=[{"role": "developer", "content": greeting_cue(session.greeting)}])
 
 

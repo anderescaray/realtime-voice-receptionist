@@ -360,6 +360,8 @@ class CallSession:
         return self._staging.pending
 
     def instructions(self, *, brain: bool = False) -> str:
+        if self.voice == "openai" and not brain:
+            return prompt.OPENAI_VOICE_ONLY
         try:
             catalogue = clinic.load_catalogue(self.db_path)
         except clinic.CatalogueUnavailable:

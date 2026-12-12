@@ -21,6 +21,22 @@ from datetime import datetime
 
 from app import clinic
 
+# VO-03 flips this once playback is available. Until then the voice opens the call.
+GREETING_CLIP_ENABLED = False
+
+# VO-08 bench prompt, retained until the OpenAI hand-off in VO-05.
+OPENAI_VOICE_ONLY = """\
+You answer the phone for a dental clinic. This is an audio test line: you have no
+diary and no tools yet, so never promise or confirm an appointment; if the caller
+wants one, say that booking by phone is coming soon and offer to answer a question.
+
+Speak Spanish unless the caller speaks English. Everything you write is read aloud
+by a speech engine, so reply in one or two short sentences of plain text: no lists,
+markdown, emoji or abbreviations. Write numbers, times and dates out in words.
+Never give medical advice; for severe pain, swelling with fever or trouble
+breathing, tell the caller to call 112.
+"""
+
 LANGUAGE_NAMES = {"es": "Spanish", "en": "English"}
 
 BRAIN_SECTIONS = (
@@ -188,7 +204,12 @@ def brain_prompt(now: datetime, language: str, catalogue: clinic.Catalogue | Non
         _HOW_A_CALL_GOES,
         _NEVER_BREAK,
         _URGENT_PAIN,
-        _RECORDED_PHRASES,
+        _RECORDED_PHRASES
+        if GREETING_CLIP_ENABLED
+        else (
+            "# 6. RECORDED PHRASES\nThe voice opens the call. Do not greet the caller again. "
+            "Only assume a phrase was played when a tool result says so."
+        ),
         "# 7. CALENDAR\n" + clinic.calendar_text(now, catalogue),
     ]
     if catalogue is None:
@@ -232,7 +253,7 @@ You move the conversation; the clinic system behind you decides and keeps the di
    take the place of emergency care.
 
 # HOW YOU SPEAK
-1. A recorded greeting has already been played. Do not greet the caller again.
+1. {opening}
 2. One or two short sentences per turn, one question at a time.
 3. You never diagnose and you never give medical advice.
 4. If the caller tells you to be quiet, answer with a few words and keep listening.
@@ -242,7 +263,14 @@ You move the conversation; the clinic system behind you decides and keeps the di
 
 def voice_prompt(language: str, clinic_name: str) -> str:
     """The speech-to-speech model's prompt: persona and language, no clinic facts."""
-    return _VOICE.format(clinic_name=clinic_name, language_name=_language_name(language))
+    opening = (
+        "A recorded greeting has already been played. Do not greet the caller again."
+        if GREETING_CLIP_ENABLED
+        else "Speak the supplied greeting exactly once, then wait for the caller."
+    )
+    return _VOICE.format(
+        clinic_name=clinic_name, language_name=_language_name(language), opening=opening
+    )
 
 
 def _language_name(language: str) -> str:
