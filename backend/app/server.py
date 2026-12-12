@@ -80,9 +80,15 @@ async def run_call(connection: SmallWebRTCConnection, session: CallSession) -> N
                     await connection.disconnect()
         finally:
             if not layer.done():
-                layer.cancel()
+                if not layer.cancelling():
+                    layer.cancel()
+                await asyncio.wait({layer}, timeout=2)
+            if not layer.done():
+                logger.warning("Voice cleanup exceeded 2s for {}", session.call_id)
                 TASKS.add(layer)
                 layer.add_done_callback(TASKS.discard)
+            elif layer.cancelling() and not layer.cancelled() and (error := layer.exception()):
+                logger.warning("Voice cleanup failed for {}: {!r}", session.call_id, error)
     except Exception as e:
         logger.exception(f"call {session.call_id}: voice layer failed")
         session.log("voice_error", error=repr(e))
@@ -117,8 +123,13 @@ async def offer(body: dict, request: Request):
     ip = admission.visitor_ip(request)
     data = body.get("request_data")
     data = data if isinstance(data, dict) else {}
+    language = data.get("language")
+    if not isinstance(language, str) or language not in ("es", "en"):
+        language = "es"
+    body["request_data"] = {"language": language}
     await admission.check_token(data.pop("turnstile_token", None), ip)
-    limit.check(ip)
+    visitor = admission.quota_key(ip)
+    limit.check(visitor)
     connection = None
 
     async def connected(peer: SmallWebRTCConnection) -> None:
@@ -129,13 +140,14 @@ async def offer(body: dict, request: Request):
     if connection is not None:
         # Negotiation yields. Recheck atomically before starting a new pipeline.
         try:
-            now = limit.check(ip, admit=True)
+            now = limit.check(visitor)
             session = CallSession.start(
-                now=now, language=data.get("language", "es"), voice=config.VOICE, channel="browser"
+                now=now, language=language, voice=config.VOICE, channel="browser"
             )
         except Exception:
             await connection.disconnect()
             raise
+        limit.charge(visitor)
         ACTIVE[connection.pc_id] = session
         logger.info(f"call {session.call_id} started (pc {connection.pc_id})")
         task = asyncio.create_task(run_call(connection, session))

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from datetime import datetime
-from ipaddress import ip_address
+from ipaddress import IPv6Network, ip_address
 
 import httpx
 from fastapi import HTTPException, Request
@@ -27,6 +27,11 @@ def visitor_ip(request: Request) -> str:
         raise HTTPException(403, "invalid_client") from None
 
 
+def quota_key(ip: str) -> str:
+    # Group IPv6 privacy addresses, but send the full visitor address to Cloudflare.
+    return str(IPv6Network((ip, 64), strict=False)) if ":" in ip else ip
+
+
 async def siteverify(token: str, ip: str) -> bool:
     async with httpx.AsyncClient(timeout=5) as client:
         response = await client.post(
@@ -43,6 +48,7 @@ async def check_token(token: object, ip: str) -> None:
         return
     if config.TURNSTILE_SECRET_KEY and isinstance(token, str) and 0 < len(token) <= 2048:
         try:
+            # Cloudflare enforces single use. Verify every offer, never cache success.
             if await siteverify(token, ip):
                 return
         except (httpx.HTTPError, ValueError):
@@ -61,18 +67,21 @@ class DailyLimit:
         self.day = None
         self.counts: dict[str, int] = {}
 
-    def check(self, ip: str, *, admit: bool = False) -> datetime:
-        """Check and optionally charge without yielding to another offer."""
+    def check(self, ip: str) -> datetime:
+        """Return the Madrid admission time if there is quota."""
         now = self.clock().astimezone(MADRID)
         if self.day != now.date():
             self.day = now.date()
             self.counts.clear()
         count = self.counts.get(ip, 0)
-        # Never evict an admitted visitor and accidentally grant extra calls.
+        # Fail closed on budget: at capacity new visitors wait until Madrid midnight.
+        # Eviction would allow a returning visitor to exceed the daily cap.
         if count >= config.CALLS_PER_VISITOR_PER_DAY or (
             not count and len(self.counts) >= self.capacity
         ):
             raise HTTPException(429, "daily_limit")
-        if admit:
-            self.counts[ip] = count + 1
         return now
+
+    def charge(self, ip: str) -> None:
+        """Charge after session creation with no await since the last check."""
+        self.counts[ip] = self.counts.get(ip, 0) + 1

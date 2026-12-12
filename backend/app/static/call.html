@@ -126,10 +126,11 @@ async function waitForIce(pc) {
   });
 }
 
+const lang = document.documentElement.lang.toLowerCase().startsWith("es") ? "es" : "en";
 let proof, dispose;
 function challenge() {
   $("call").disabled = true;
-  dispose = mountChallenge($("challenge"), "en", (token) => {
+  dispose = mountChallenge($("challenge"), lang, (token) => {
     proof = token;
     $("call").disabled = token === null;
   }, () => {
@@ -175,7 +176,9 @@ async function call() {
     body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type,
       request_data: { language: "es", turnstile_token: proof } }),
   });
-  if (res.status === 429) throw new Error("Daily call limit reached. Please try again tomorrow.");
+  if (res.status === 429) throw new Error(lang === "es"
+    ? "Has alcanzado el límite diario de llamadas. Vuelve mañana."
+    : "Daily call limit reached. Please try again tomorrow.");
   if (!res.ok) throw new Error(`server answered ${res.status}`);
   const answer = await res.json();
   pcId = answer.pc_id;
@@ -200,7 +203,7 @@ function hangUp() {
 
 $("call").onclick = () => {
   if (pc) { hangUp(); return; }
-  call().catch((err) => { hangUp(); setStatus(`Could not connect: ${err.message}`); });
+  call().catch((err) => { hangUp(); setStatus(err.message); });
 };
 </script>
 </body>
