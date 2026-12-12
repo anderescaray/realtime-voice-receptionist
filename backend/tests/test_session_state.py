@@ -8,11 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from app import config
+from app import config, prompt
 from app.session import (
     GREETING_ES,
     PROVISIONAL_PATIENT_ID,
-    VOICE_TEST_INSTRUCTIONS,
     CallerTurn,
     CallSession,
     OfferedSlot,
@@ -68,7 +67,7 @@ def test_start_converts_utc_to_madrid_and_flips_date_in_winter(tmp_path: Path) -
         assert (session.now.hour, session.now.minute) == (0, 30)
         assert session.language == "en"
         assert session.greeting == GREETING_ES
-        assert session.instructions() == VOICE_TEST_INSTRUCTIONS
+        assert session.instructions().endswith(prompt.SPOKEN_REPLY_RULES)
 
         events = read_events(session)
         assert len(events) == 1
