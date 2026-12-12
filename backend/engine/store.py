@@ -1104,7 +1104,14 @@ def reset_diary(
 ) -> tuple[int, list[str]]:
     """Restore changed seed rows, preserving call records and overlap triggers."""
     cancelled = []
-    fields = ("start_utc", "end_utc", "practitioner_id", "status", "same_day_urgent")
+    fields = (
+        "start_utc",
+        "end_utc",
+        "practitioner_id",
+        "treatment_id",
+        "status",
+        "same_day_urgent",
+    )
     with _write_transaction(conn):
         if not conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
@@ -1113,10 +1120,16 @@ def reset_diary(
         meta = dict(conn.execute("SELECT key, value FROM meta"))
         if not meta.get("seed_anchor") or not meta.get("seed_rng"):
             raise ValueError("Missing seed_anchor or seed_rng")
-        original = regenerate(date.fromisoformat(meta["seed_anchor"]), int(meta["seed_rng"]))
+        anchor = date.fromisoformat(meta["seed_anchor"])
+        if (
+            anchor.weekday() != 0
+            or meta.get("diary_start", anchor.isoformat()) != anchor.isoformat()
+        ):
+            raise ValueError("Invalid seed_anchor for this diary")
+        original = regenerate(anchor, int(meta["seed_rng"]))
         changed = []
         for current in conn.execute("SELECT * FROM appointments WHERE created_by_call IS NULL"):
-            seed = original.get(current["appointment_id"])
+            seed = original.pop(current["appointment_id"], None)
             if not seed or seed["patient_id"] != current["patient_id"]:
                 raise ValueError("Appointment does not match the stored seed")
             if any(current[key] != seed[key] for key in fields):
@@ -1127,6 +1140,9 @@ def reset_diary(
             "UPDATE appointments SET status='cancelled' WHERE appointment_id=:appointment_id",
             changed,
         )
+        # Unmatched generator rows were deleted. INSERT preserves any conflicting
+        # call-owned ID by failing and rolling back instead of overwriting it.
+        changed.extend(original.values())
         for seed in changed:
             if seed["status"] == "booked":
                 overlaps = conn.execute(
@@ -1138,8 +1154,19 @@ def reset_diary(
                     seed,
                 )
                 cancelled.extend(row[0] for row in overlaps)
+            if seed["appointment_id"] in original:
+                conn.execute(
+                    """INSERT INTO appointments
+                       (appointment_id, patient_id, practitioner_id, treatment_id,
+                        start_utc, end_utc, status, same_day_urgent)
+                       VALUES (:appointment_id, :patient_id, :practitioner_id, :treatment_id,
+                               :start_utc, :end_utc, :status, :same_day_urgent)""",
+                    seed,
+                )
+                continue
             conn.execute(
-                """UPDATE appointments SET start_utc=:start_utc, end_utc=:end_utc,
+                """UPDATE appointments SET treatment_id=:treatment_id,
+                       start_utc=:start_utc, end_utc=:end_utc,
                        practitioner_id=:practitioner_id, status=:status,
                        same_day_urgent=:same_day_urgent WHERE appointment_id=:appointment_id""",
                 seed,

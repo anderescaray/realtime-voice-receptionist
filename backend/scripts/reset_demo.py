@@ -34,7 +34,7 @@ def main():
     print(f"Seeded appointments restored: {restored}")
     print(f"Overlapping call appointments cancelled: {len(cancelled)}")
     for appointment_id in cancelled:
-        print(f"Cancelled {appointment_id}")
+        print(f"Cancelled {appointment_id} due to overlap with a restored seed booking")
 
 
 if __name__ == "__main__":
