@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from engine.store import open_db
+from engine.store import StoreError, open_db
 from scripts.reset_demo import reset
 from seed.build import build_db
 
@@ -23,10 +23,6 @@ def test_restore(tmp_path, conflict):
         first, second = db.execute(
             "SELECT * FROM appointments WHERE status='booked' LIMIT 2"
         ).fetchall()
-        db.execute(
-            "DELETE FROM appointments WHERE appointment_id NOT IN (?,?)",
-            (first["appointment_id"], second["appointment_id"]),
-        )
         db.execute("INSERT INTO patients VALUES ('new','A','B',NULL,'1990-01-01','+340','es','c')")
         db.execute("INSERT INTO messages VALUES ('m','c','A','+340','msg',0,'time')")
         db.execute("INSERT INTO changes VALUES (1,'c:1','c','book','{}','time')")
@@ -72,3 +68,67 @@ def test_restore(tmp_path, conflict):
         with pytest.raises(ValueError, match="seed_anchor"):
             reset(path)
         assert snapshot(db) == restored
+
+
+def test_swapped_deleted_and_wrong_treatment(tmp_path):
+    path = tmp_path / "demo.db"
+    build_db(path, date(2026, 11, 23), 123)
+    with closing(open_db(path)) as db:
+        before = snapshot(db)
+        first, second, deleted, wrong = db.execute(
+            """SELECT * FROM appointments WHERE status='booked'
+               ORDER BY practitioner_id, start_utc LIMIT 4"""
+        ).fetchall()
+        db.execute(
+            "UPDATE appointments SET status='cancelled' WHERE appointment_id=?",
+            (first["appointment_id"],),
+        )
+        for target, slot in ((second, first), (first, second)):
+            db.execute(
+                """UPDATE appointments SET start_utc=?,end_utc=?,status='booked'
+                          WHERE appointment_id=?""",
+                (slot["start_utc"], slot["end_utc"], target["appointment_id"]),
+            )
+        db.execute("DELETE FROM appointments WHERE appointment_id=?", (deleted["appointment_id"],))
+        db.execute(
+            """UPDATE appointments SET treatment_id=(
+                       SELECT treatment_id FROM treatments WHERE treatment_id!=? LIMIT 1)
+                       WHERE appointment_id=?""",
+            (wrong["treatment_id"], wrong["appointment_id"]),
+        )
+        assert reset(path) == (4, [])
+        assert snapshot(db) == before
+        assert reset(path) == (0, [])
+
+
+def test_bad_anchor_rolls_back(tmp_path):
+    path = tmp_path / "demo.db"
+    build_db(path, date(2026, 11, 23), 123)
+    with closing(open_db(path)) as db:
+        db.execute("UPDATE appointments SET status='cancelled'")
+        db.execute("UPDATE meta SET value='2026-11-24' WHERE key='seed_anchor'")
+        before = snapshot(db)
+        with pytest.raises(ValueError, match="seed_anchor"):
+            reset(path)
+        assert snapshot(db) == before
+
+
+def test_insert_failure_rolls_back_restores_and_cancellations(tmp_path):
+    path = tmp_path / "demo.db"
+    build_db(path, date(2026, 11, 23), 123)
+    with closing(open_db(path)) as db:
+        changed, collision = db.execute(
+            "SELECT appointment_id FROM appointments WHERE status='booked' LIMIT 2"
+        ).fetchall()
+        db.execute("UPDATE appointments SET status='cancelled' WHERE appointment_id=?", changed)
+        db.execute(
+            """INSERT INTO appointments SELECT 'overlap',patient_id,practitioner_id,
+                      treatment_id,start_utc,end_utc,'booked',0,'c' FROM appointments
+                      WHERE appointment_id=?""",
+            changed,
+        )
+        db.execute("UPDATE appointments SET created_by_call='c' WHERE appointment_id=?", collision)
+        before = snapshot(db)
+        with pytest.raises(StoreError, match="bad_change"):
+            reset(path)
+        assert snapshot(db) == before
