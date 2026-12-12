@@ -21,3 +21,8 @@ seed:    ## rebuild data/clinic.db from the static catalogue
 
 costs:   ## cost and latency per call from data/calls/
 	uv run python -m scripts.call_costs
+
+.PHONY: evals
+evals:
+	@test "$(LIVE)" = 1 || { echo "Real models require LIVE=1"; exit 2; }
+	uv run python -m evals.run --live

@@ -33,3 +33,27 @@ See [`contracts.md` §12](../../contracts.md) for the exact YAML schema and clos
 ```bash
 cd backend && uv run pytest tests/test_eval_scenarios.py -q
 ```
+
+## Text evals
+
+From `backend/`, run `uv run python -m evals.run --live` for all scenarios or
+`uv run python -m evals.run --scenario info-en-01 info-es-01 --type info --live`
+to select IDs and filter by type. The command requires VO-02 and explicit
+`--live` consent to use paid models. `make evals LIVE=1` runs the full suite.
+Set `ANTHROPIC_API_KEY` for Anthropic. Override the caller and judge with
+`EVAL_CALLER_MODEL` (default `claude-haiku-5-5`) and `EVAL_JUDGE_MODEL`
+(default `claude-sonnet-5-5`).
+
+Each scenario uses a fresh temporary seed. An override such as
+`{absent: d_moya, from: 2026-11-18, to: 2026-11-19}` adds an inclusive absence.
+The caller sees only persona, facts, goal and spoken turns. The judge applies
+`rubric.json` and the scenario items to the transcript with tool and outcome
+events for evidence. Callback scenarios with reason `message_taken` expect
+one message. Other scenarios expect none.
+
+Private JSONL logs and `results.json` go under `data/evals/run-*/` at the
+repository root. Each type rate counts calls passing every check. Check rates
+count graded checks, pooling scenario-specific items individually. Execution
+and judge errors fail the scenario and appear separately. Exit codes are 0
+for success, 1 for failed checks and 2 for invalid arguments or missing brain.
+These results measure brain decisions and requested speech only.
