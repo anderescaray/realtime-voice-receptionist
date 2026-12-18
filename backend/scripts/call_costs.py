@@ -40,6 +40,14 @@ S2S_PER_MTOK = {
     "gemini-3.8-live": (0.75, 3.00, 4.50, 12.00),
 }
 
+# Speech-to-speech models billed per minute of live audio (prices as of 2026-12-02).
+# Usage reports are cumulative for the session, so only the largest value per model
+# counts, and never less than the call's length (see report()).
+S2S_PER_MIN_AS_OF = "2026-12-02"
+S2S_PER_MIN = {
+    "gpt-live-1": 0.05,
+}
+
 # Kokoro runs on our own machine: no per-call charge.
 TTS_PER_MCHAR = {"kokoro-local": 0.0}
 
@@ -144,6 +152,7 @@ def report(path: Path) -> CallReport:
     r = CallReport(call_id=path.stem)
     stt_language = "multi"
     last_breakdown: dict | None = None
+    live_secs: dict[str, float] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         e = json.loads(line)
         kind = e["kind"]
@@ -190,7 +199,13 @@ def report(path: Path) -> CallReport:
                 + e.get("cache_write_tokens", 0) * price[3]
             ) / 1e6
         elif kind == "usage" and e["service"] == "s2s":
-            r.s2s_usd += s2s_usd(e, r)
+            if "live_seconds" in e:
+                reported = e["live_seconds"]
+                if reported is not None:
+                    model = e["model"]
+                    live_secs[model] = max(live_secs.get(model, 0.0), float(reported))
+            else:
+                r.s2s_usd += s2s_usd(e, r)
         elif kind == "usage" and e["service"] == "tts":
             r.tts_chars += e["characters"]
             price = TTS_PER_MCHAR.get(e["model"])
@@ -198,6 +213,16 @@ def report(path: Path) -> CallReport:
                 r.unpriced.add(e["model"])
             else:
                 r.tts_usd += e["characters"] * price / 1e6
+    # The live session lasts as long as the call, and its last cumulative report can be
+    # lost when the caller hangs up, so the call's own length is the floor.
+    if r.s2s in S2S_PER_MIN:
+        live_secs[r.s2s] = max(live_secs.get(r.s2s, 0.0), r.secs)
+    for model, model_secs in live_secs.items():
+        rate = S2S_PER_MIN.get(model)
+        if rate is None:
+            r.unpriced.add(model)
+        else:
+            r.s2s_usd += rate * model_secs / 60
     if r.stt:
         rate = stt_rate(r.stt, stt_language)
         if rate is None:
@@ -314,7 +339,8 @@ def main(argv: list[str]) -> None:
         print("no finished calls")
         return
     print(
-        f"Prices as of {PRICES_AS_OF}, at paid-tier rates (calls on a free tier were not billed).\n"
+        f"Prices as of {PRICES_AS_OF} (per-minute speech-to-speech: {S2S_PER_MIN_AS_OF}), "
+        "at paid-tier rates (calls on a free tier were not billed).\n"
     )
     print(f"{'call':12} {'setup':28} {'secs':>5} {'heard (§13)':<52} {'$':>7} {'$/min':>7}")
     for r in reports:

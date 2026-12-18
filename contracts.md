@@ -46,10 +46,10 @@ Rules:
 |---|---|---|---|
 | `gemini` | A1 | Gemini Live, speech to speech | Built (no tools yet). **Primary, provisional** |
 | `cascade` | B | Deepgram Flux speech-to-text, Claude Haiku 5.5, Kokoro speech on the host | Built (no tools yet). **Fallback** |
-| `openai` | A2 | OpenAI GPT-Live-1, speech to speech | Slot only: refuses to start. Measured in VO-05 |
+| `openai` | A2 | OpenAI GPT-Live-1 (`gpt-live-1`, Live API), speech to speech | Built, voice only: no tools, no brain hand-off (VO-08). Brain hand-off and the final comparison in VO-05 |
 | `none` | – | Silent stub: wires audio in and out, says nothing | Built. Plumbing tests only |
 
-The choice of primary and fallback is provisional until VO-05 measures A2 in the same harness. FD-01's figures, heard latency over all scripted bench runs of 2026-11-07 (30 calls for A1, 8 for B), in the format of §13: A1 p50 1490 / p90 2048 ms (n = 104 answered, overlap 12%, 0 unanswered), B p50 2522 / p90 3204 ms (n = 32 answered, overlap 0%, 0 unanswered); the earlier n = 46 / 28 figures were a subset reported before §13, and "0 unanswered" is a floor, because the bench did not record unanswered turns before VO-06. About $0.027 per minute for A1 at paid rates, rising with call length, and $0.008 for B.
+The choice of primary and fallback is provisional until A2 is measured in the same harness (voice only in VO-08, with the brain in VO-05). FD-01's figures, heard latency over all scripted bench runs of 2026-11-07 (30 calls for A1, 8 for B), in the format of §13: A1 p50 1490 / p90 2048 ms (n = 104 answered, overlap 12%, 0 unanswered), B p50 2522 / p90 3204 ms (n = 32 answered, overlap 0%, 0 unanswered); the earlier n = 46 / 28 figures were a subset reported before §13, and "0 unanswered" is a floor, because the bench did not record unanswered turns before VO-06. About $0.027 per minute for A1 at paid rates, rising with call length, and $0.008 for B.
 
 **Primary is a production intent, not the code default.** `config.VOICE` stays `cascade` by default until the Gemini paid tier is in place and VO-05 decides, because on the free tier Google may use the audio (scripted callers only). Automatic failover from primary to fallback is not in the MVP. (Decision D12.)
 
@@ -482,7 +482,7 @@ The log is private: it holds transcripts and patient data. Only the console API 
 |---|---|---|
 | `call_started` | `schema`, `now` (call clock, ISO), `monotonic`, `voice`, `channel` (`browser`\|`bench`\|`eval`\|`phone`), `language` (starting language) | Built (no `schema` or `language` yet) |
 | `voice_config` | `voice` plus the layer's models and voice names, `voice_set` (§6.1), `clips_override?` | Built (`voice_set` to build) |
-| `transcript` | `role` `caller`\|`agent`, `text`, `interrupted?` (agent), `language?`, `speech?` (`[start, end]` of the caller speech segment), `echo?` (caller, §7.7) | Built (`speech`, `echo` to build) |
+| `transcript` | `role` `caller`\|`agent`, `text`, `interrupted?` (agent; not reported by `openai`, where the model handles barge-in itself and only a turn open at hang-up is marked), `language?`, `speech?` (`[start, end]` of the caller speech segment), `echo?` (caller, §7.7) | Built (`speech`, `echo` to build) |
 | `transcript_missing` | `speech` (`[start, end]`), `waited_secs` (§5.11) | To build |
 | `language_changed` | `language` | To build |
 | `greeting_latency` | `secs` | Built |
@@ -490,7 +490,7 @@ The log is private: it holds transcripts and patient data. Only the console API 
 | `latency_breakdown` | `measured_from`, `total_secs`, `stages[]` | Built |
 | `heard_latency` | `secs` (measured by the browser page or the bench), `overlapped?` (§13: agent audio started before the caller finished or under 150 ms after) | Built (`overlapped` VO-06) |
 | `heard_unanswered` | – (a caller turn the page or the bench heard no answer to; §13) | Built (VO-06) |
-| `usage` | `service` `llm`\|`s2s`\|`stt`\|`tts`\|`brain`, `model`, token or character counts | Built (`brain`, `stt` to build) |
+| `usage` | `service` `llm`\|`s2s`\|`stt`\|`tts`\|`brain`, `model`, token or character counts; an `s2s` model billed by time logs `live_seconds` instead (cumulative for the session: readers take the largest, never the sum) | Built (`brain`, `stt` to build; `live_seconds` VO-08) |
 | `brain_request` / `brain_reply` | `request`, `language` / `say`, `phrase`, `secs`, `error?` | To build |
 | `tool_call` / `tool_result` | `id`, `name`, `args` / `id`, `ok`, `result` or `error`, `message` | To build |
 | `staged` | `change` (`register`\|`book`\|`register_book`\|`move`\|`cancel`), `details`, `operation_key` | To build |
