@@ -440,7 +440,15 @@ def _match_date(words: list[str], i: int) -> tuple[int, DateMention] | None:
     return None
 
 
-def find_mentions(text: str) -> list[TimeMention | DateMention]:
+# Match only a labelled birth date. Keep adjacent appointment dates, even
+# within the same sentence, and keep the original text as audit evidence.
+_BIRTH_LABEL = re.compile(
+    r"\b(?:fecha de nacimiento|nacid[oa]|nacio|date of birth|born|dob)"
+    r"(?: (?:es|el|on|is|was|the))*$"
+)
+
+
+def find_mentions(text: str, *, skip_birth_dates: bool = False) -> list[TimeMention | DateMention]:
     """Find all date and time mentions in Spanish or English, in left-to-right order."""
     if not text or not text.strip():
         return []
@@ -470,7 +478,8 @@ def find_mentions(text: str) -> list[TimeMention | DateMention]:
             sub, j = words[start:i], 0
             while j < len(sub):
                 if (dm := _match_date(sub, j)) is not None:
-                    collected.append((c_start, start + j, dm[1]))
+                    if not skip_birth_dates or not _BIRTH_LABEL.search(" ".join(sub[:j])):
+                        collected.append((c_start, start + j, dm[1]))
                     j = dm[0]
                 else:
                     j += 1
@@ -522,7 +531,7 @@ def check_readback(
     matched_expected_time = False
     only_other_time: int | None = None  # a time that agrees only with an also-allowed moment
     for idx, text in enumerate(cleaned):
-        for mention in find_mentions(text):
+        for mention in find_mentions(text, skip_birth_dates=True):
             if not any(_mention_agrees(mention, moment) for moment in allowed):
                 return ReadbackVerdict(kind="wrong", heard=ordered(idx))
             if _mention_agrees(mention, expected_local):

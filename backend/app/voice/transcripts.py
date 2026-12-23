@@ -25,6 +25,8 @@ class Turn:
     start: float | None = None
     end: float | None = None
     final: float | None = None
+    answered: bool = False
+    pauses: float = 0
     pending: list[tuple[str, float]] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
     fragments: list[str] = field(default_factory=list)
@@ -54,6 +56,15 @@ class Transcripts(BaseObserver):
             return
         frame = data.frame
         now = round(self.session.elapsed(), 3)
+        # A short reply can reach the provider without tripping local VAD.
+        # Never borrow speech or a final from before the last answer.
+        if (
+            self.turn.answered
+            and self.turn.final is not None
+            and isinstance(frame, (TranscriptionFrame, FunctionCallsStartedFrame))
+        ):
+            self.flush_requests(self.turn)
+            self.turn = Turn()
         if isinstance(frame, TranscriptionFrame):
             if not frame.text.strip():
                 return
@@ -74,14 +85,21 @@ class Transcripts(BaseObserver):
         elif data.direction != FrameDirection.DOWNSTREAM:
             return
         elif isinstance(frame, VADUserStartedSpeakingFrame):
+            start = max(0, round(now - frame.start_secs, 3))
+            if self.continues_sentence(start):
+                self.turn.timer.cancel()
+                self.turn.pauses += max(0, start - self.turn.end)
+                self.turn.end = None
+                return
             await self.emit_fragments(self.turn)
             self.flush_requests(self.turn)
-            self.turn = Turn(start=max(0, round(now - frame.start_secs, 3)))
+            self.turn = Turn(start=start)
             self.open_segments.append(self.turn)
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             await self.stop(round(now - frame.stop_secs, 3), now)
         elif isinstance(frame, BotStartedSpeakingFrame):
             self.audio.append((now, None))
+            self.turn.answered = True
         elif isinstance(frame, BotStoppedSpeakingFrame) and self.audio:
             self.audio[-1] = (self.audio[-1][0], now)
         elif isinstance(frame, TTSTextFrame):
@@ -98,6 +116,24 @@ class Transcripts(BaseObserver):
                         self.flush_requests(self.turn)
                         if self.turn.start is None:
                             self.turn = Turn()
+
+    def continues_sentence(self, start: float) -> bool:
+        # Gemini can deliver one final covering several Silero speech bursts.
+        # Keep the original overlap anchor and restart the missing deadline at
+        # the next silence. Short noises keep their own expiry.
+        turn = self.turn
+        return (
+            self.session.voice == "gemini"
+            and not turn.answered
+            and not turn.pending
+            and turn.final is None
+            and not turn.fragments
+            and turn in self.open_segments
+            and turn.timer is not None
+            and turn.end is not None
+            and turn.end - turn.start >= config.TRANSCRIPT_MISSING_MIN_SPEECH_SECS
+            and start - turn.end < config.TRANSCRIPT_MISSING_SECS
+        )
 
     def agent_said(self, message):
         self.streaming.clear()
@@ -149,7 +185,10 @@ class Transcripts(BaseObserver):
         if turn.timer:
             turn.timer.cancel()
         self.open_segments.remove(turn)
-        if round(turn.end - turn.start, 3) >= config.TRANSCRIPT_MISSING_MIN_SPEECH_SECS:
+        if (
+            round(turn.end - turn.start - turn.pauses, 3)
+            >= config.TRANSCRIPT_MISSING_MIN_SPEECH_SECS
+        ):
             self.session.log(
                 "transcript_missing",
                 speech=turn.speech,

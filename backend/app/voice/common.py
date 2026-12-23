@@ -8,9 +8,10 @@ call at MAX_CALL_SECS and returns when the caller hangs up.
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
+from dataclasses import replace
 
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
-from pipecat.frames.frames import MetricsFrame
+from pipecat.frames.frames import MetricsFrame, VADUserStoppedSpeakingFrame
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTSUsageMetricsData
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
@@ -170,9 +171,28 @@ class UsageLogger(BaseObserver):
                 )
 
 
+class CallLatency(UserBotLatencyObserver):
+    """Use one monotonic origin for VAD and every Pipecat stage.
+
+    Pipecat's VAD frame factory captures time.time at import. A delayed copy
+    of a frame farther down the pipeline must not move the anchor either.
+    """
+
+    def __init__(self, elapsed):
+        super().__init__(time_source=elapsed)
+        self.elapsed = elapsed
+
+    async def on_push_frame(self, data: FramePushed):
+        if not data.first_push:
+            return
+        if isinstance(data.frame, VADUserStoppedSpeakingFrame):
+            data = replace(data, frame=replace(data.frame, timestamp=self.elapsed()))
+        await super().on_push_frame(data)
+
+
 def latency_observer(session: CallSession) -> UserBotLatencyObserver:
     """Logs the greeting's latency, each turn's latency and its per-stage breakdown."""
-    latency = UserBotLatencyObserver()
+    latency = CallLatency(session.elapsed)
 
     @latency.event_handler("on_first_bot_speech_latency")
     async def on_greeting(observer, secs: float):

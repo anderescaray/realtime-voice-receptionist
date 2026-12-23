@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -470,3 +471,62 @@ async def test_hangup_drains_shielded_brain_before_finish(tmp_path, monkeypatch)
         "outcome",
         "call_ended",
     ]
+
+
+async def test_short_gemini_answer_without_vad_does_not_reuse_speech(tmp_path):
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    await send(8, VADUserStartedSpeakingFrame())
+    await send(16.9, VADUserStoppedSpeakingFrame())
+    await send(18, TranscriptionFrame("Me duele", "", ""), FrameDirection.UPSTREAM)
+    await send(18.1, ask_frame("a"))
+    await send(20, BotStartedSpeakingFrame())
+    await send(31, BotStoppedSpeakingFrame())
+    await send(33, ask_frame("b"))
+    await send(33.1, TranscriptionFrame("No.", "", ""), FrameDirection.UPSTREAM)
+    await obs.close()
+    finals = [e for e in read_events(s) if e["kind"] == "transcript"]
+    assert finals[0]["speech"] == [8, 16.9]
+    assert "speech" not in finals[1] and s.last_caller_text.text == "No."
+    assert read_events(s)[-1]["delay_secs"] == 0.1
+
+
+async def test_gemini_pause_within_sentence_restarts_missing_deadline(tmp_path):
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    await send(37.6, VADUserStartedSpeakingFrame())
+    await send(41.5, VADUserStoppedSpeakingFrame())
+    timer = obs.turn.timer
+    await send(43.2, VADUserStartedSpeakingFrame())
+    assert timer.cancelled()
+    await send(47.4, VADUserStoppedSpeakingFrame())
+    await send(48.1, VADUserStartedSpeakingFrame())
+    await send(50.1, VADUserStoppedSpeakingFrame())
+    await send(51.2, TranscriptionFrame("No, tampoco.", "", ""), FrameDirection.UPSTREAM)
+    await send(51.3, ask_frame())
+    await obs.close()
+    assert not any(e["kind"] == "transcript_missing" for e in read_events(s))
+    assert read_events(s)[1]["speech"] == [37.6, 50.1]
+
+
+async def test_latency_uses_call_clock_even_on_a_wall_clock_step(tmp_path):
+    from pipecat.observers.base_observer import FramePushed
+
+    now = 85.4
+    s = make_session(tmp_path)
+    s.elapsed = lambda: now
+    obs = common.latency_observer(s)
+
+    def event(frame, first=True):
+        return FramePushed(Mock(), Mock(), frame, FrameDirection.DOWNSTREAM, 0, first)
+
+    stop = VADUserStoppedSpeakingFrame(timestamp=66.6, stop_secs=0.2)
+    await obs.on_push_frame(event(stop))
+    now = 87
+    await obs.on_push_frame(event(stop, False))
+    now = 89.2
+    await obs.on_push_frame(event(BotStartedSpeakingFrame()))
+    await asyncio.sleep(0)
+    assert stop.timestamp == 66.6
+    assert [e["secs"] for e in read_events(s) if e["kind"] == "latency"] == [4]
+    assert read_events(s)[-1]["total_secs"] == 4
