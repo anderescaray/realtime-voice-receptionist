@@ -41,6 +41,10 @@ async def request_json(model: TextModel, instructions: str, data: dict):
 CALLER = """Play only the caller in this dental clinic phone call. Follow the persona,
 facts and goal, including any mistakes or language switches at the indicated times.
 Start in the greeting's language. Respond naturally to the conversation so far.
+Respect the order of the goal. Do not invent personal details or extra requests.
+If the goal quotes your exact reply, give it verbatim at that point. For a closed
+yes/no question, answer briefly without restating the whole request. Include any
+hesitation, correction or objection required by your goal.
 Give just the next spoken turn as JSON {"line":"...", "language":"es"} (or "en").
 When the conversation is over return JSON null. No markdown or commentary."""
 

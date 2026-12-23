@@ -19,7 +19,8 @@ from evals.simulator import BrainFactory, default_brain, events, seed_database, 
 def judge_timeline(log: list[dict]) -> list[dict]:
     """Keep action evidence in turn order for rubric items about saves and reasons."""
     fields = {
-        "transcript": ("role", "text"),
+        "call_started": ("now", "language"),
+        "transcript": ("role", "text", "phrase"),
         "tool_call": ("id", "name", "args"),
         "tool_result": ("id", "ok", "error"),
         "escalation": ("reason", "urgency", "trigger", "red_flags", "repeat"),

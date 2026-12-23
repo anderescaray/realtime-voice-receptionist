@@ -56,3 +56,47 @@ async def test_eval_budget_accounts_for_cached_usage_and_denies_overspend():
     with pytest.raises(BudgetExceeded):
         await meter.create(model="claude-sonnet-5-5", max_tokens=2048)
     raw.messages.create.assert_awaited_once()
+
+
+def test_scenario_checks_reject_wrong_surname_and_stale_time():
+    from scripts.flow_bench import errors_for
+
+    before = {"patients": {}, "appointments": {}}
+    patient = dict(
+        first_name="Laura",
+        last_name1="Pardo",
+        last_name2="Ruiz",
+        dob="2004-08-29",
+        phone="+442079460901",
+    )
+    appointment = dict(
+        status="booked",
+        start_utc="2026-12-30T16:00:00Z",
+        patient_id="p",
+        treatment_id="urgency",
+        practitioner_id="d",
+    )
+    after = {
+        "patients": {"p": patient},
+        "appointments": {"visit": appointment},
+        "changes": {1: {"action": "register"}, 2: {"action": "book"}},
+        "messages": {},
+    }
+    start = dict(iso="2026-12-30T17:00:00+01:00")
+    slot = dict(slot_id="s", practitioner_id="d", treatment="urgency", start=start, end=start)
+    log = [
+        dict(kind="tool_call", name="search_availability", id="q"),
+        dict(kind="tool_result", id="q", ok=True, result={"slots": [slot]}),
+        dict(kind="tool_call", name="book", id="b", args={"slot_id": "s"}),
+        dict(kind="staged", change="register_book", operation_key="k", details={"booking": slot}),
+        dict(kind="tool_call", name="confirm_pending", id="y"),
+        dict(kind="saved", change="register_book", change_ids=[1, 2], operation_key="k"),
+        dict(kind="tool_result", id="y", ok=True, result={"operation_key": "k"}),
+        dict(kind="outcome"),
+    ]
+    assert not list(errors_for("book", log, before, after))
+    patient["last_name1"] = "Prado"
+    assert "Registration" in next(errors_for("book", log, before, after))
+    patient["last_name1"] = "Pardo"
+    appointment["start_utc"] = "2026-12-30T07:00:00Z"
+    assert "17:00" in next(errors_for("book", log, before, after))

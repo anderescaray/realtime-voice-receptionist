@@ -18,6 +18,8 @@ from app import config, server
 from app.latency_report import OVERLAP_SECS, summarise
 from app.negatives import normalise_words
 from app.session import CallSession
+from engine.slots import MADRID
+from evals import checks
 from scripts import call_costs
 from scripts.voice_bench import VOICED, AgentEar, CallerMic, save_stereo, voice_lines
 from seed.build import DEFAULT_ANCHOR, DEFAULT_SEED, build_db
@@ -27,7 +29,7 @@ ROOT = config.ROOT / "data" / "flow"
 # correction and the change of time. These are synthetic patients.
 LINES = {
     "hola": "Hola.",
-    "audio": "¿Me oye bien?",
+    "audio": "Perdone, ¿me escucha bien? Estoy llamando desde casa.",
     "book": "Hola, me duele una muela y quiero cita para la semana que viene.",
     "clear": "No, nada de eso. Solo me duele la muela.",
     "day": "¿Podría ser el miércoles treinta por la mañana?",
@@ -44,6 +46,7 @@ LINES = {
     "accept": "Las cinco me van bien. ¿Me la prepara para esa hora?",
     "move": "Quería cambiar mi extracción del martes veinticuatro "
     "a la semana siguiente por la mañana.",
+    "preference": "La semana del lunes treinta, por la mañana, con quien tenga hueco.",
     "move_id": "Soy Víctor Flores Ortega y nací el nueve de diciembre "
     "de mil novecientos setenta y uno.",
     "offer": "Me viene bien la primera hora que me ha dicho.",
@@ -67,6 +70,16 @@ def next_line(case, said, reply, staged, saved):
     if case != "book":
         if staged:
             return "yes"
+        if (
+            case == "move"
+            and len(said) > 1
+            and "preference" not in said
+            and (
+                "prefiere" in reply.lower()
+                or {"veintitres", "23", "25", "26", "27"}.intersection(normalise_words(reply))
+            )
+        ):
+            return "preference"
         return case + "_id" if len(said) == 1 else ("offer" if case == "move" else "which")
     words = set(normalise_words(reply))
     if words.intersection(
@@ -139,10 +152,71 @@ async def wait_reply(session, ear, start, worker):
     return ""
 
 
+def errors_for(case, log, before, after):
+    """Check the persisted result, including corrected details, before deleting the DB."""
+    if sum(e["kind"] == "outcome" for e in log) != 1:
+        yield "Expected exactly one outcome"
+    for test in (checks.confirmed, checks.offered, checks.discarded):
+        verdict = test(log)
+        if not verdict["pass"]:
+            yield verdict["reason"]
+    for row in log:
+        if row["kind"] in {"brain_error", "voice_error", "readback_mismatch"}:
+            yield row["kind"]
+    if case == "audio":
+        phrases = [e["phrase"] for e in log if e["kind"] == "phrase_played"]
+        if phrases.count("greeting") != 1:
+            yield "Missing or repeated opening"
+        if config.MAX_CALL_SECS <= 60 and phrases[-2:] != ["cap_warning", "cap_close"]:
+            yield "Missing warning or closing"
+        return
+    changes = {
+        "book": [
+            dict(action="register"),
+            dict(
+                action="book",
+                patient="new",
+                treatment="urgency",
+                after="2026-12-30",
+                before="2026-12-31",
+            ),
+        ],
+        "move": [
+            dict(
+                action="move",
+                appointment="a_00000648",
+                treatment="extraction",
+                after="2026-11-30",
+                before="2026-12-05",
+                part_of_day="morning",
+            )
+        ],
+        "cancel": [dict(action="cancel", appointment="a_00000852")],
+    }
+    scenario = {
+        "facts": dict(name="Laura Pardo Ruiz", dob="2004-08-29", phone="+442079460901"),
+        "expect": dict(changes=changes[case], no_action_reason=None),
+    }
+    verdict = checks.database(scenario, log, before, after)
+    if not verdict["pass"]:
+        yield verdict["reason"]
+    if case == "book":
+        new = after["appointments"].keys() - before["appointments"].keys()
+        if (
+            len(new) != 1
+            or datetime.fromisoformat(after["appointments"][next(iter(new))]["start_utc"])
+            .astimezone(MADRID)
+            .strftime("%H:%M")
+            != "17:00"
+        ):
+            yield "Expected the corrected time of 17:00"
+
+
 async def call(case, lines, limit, db):
     anchor = "2026-12-21" if case == "book" else DEFAULT_ANCHOR
     if errors := build_db(db, date.fromisoformat(anchor), DEFAULT_SEED):
         raise ValueError(errors)
+    before = checks.snapshot(db)
     pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     mic, ear = CallerMic(), AgentEar()
     pc.addTransceiver(mic, direction="sendrecv")
@@ -246,7 +320,11 @@ async def call(case, lines, limit, db):
         )
     print(summarise(heard).format("heard"))
     print(summarise(useful).format("estimated content"))
-    return cost.usd
+    failures = list(errors_for(case, log, before, checks.snapshot(db)))
+    if any(v is None for v in useful) or not useful:
+        failures.append("Unanswered turn")
+    print("Checks", failures or "passed")
+    return cost.usd, failures
 
 
 async def main():
@@ -267,14 +345,20 @@ async def main():
     logger.add(lambda m: print(m, end=""), level="ERROR")
     lines = voice_lines([list(LINES.values())], ["em_alex"])
     spent = 0
+    failed = False
     for case in args.cases:
         if args.max_usd - spent < (0.40 if case == "book" else 0.18):
             print("Insufficient reserve for", case)
+            failed = True
             break
         with tempfile.TemporaryDirectory() as tmp:
-            spent += await call(case, lines, args.max_usd - spent, Path(tmp) / "clinic.db")
+            usd, failures = await call(case, lines, args.max_usd - spent, Path(tmp) / "clinic.db")
+            failed |= bool(failures)
+            spent += usd
         print(f"Total ${spent:.5f} at paid rates ({call_costs.PRICES_AS_OF})", flush=True)
+
+    return int(failed)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    raise SystemExit(asyncio.run(main()))

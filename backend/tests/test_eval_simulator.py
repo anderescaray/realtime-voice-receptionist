@@ -78,8 +78,14 @@ async def test_two_turn_emergency(tmp_path):
             return {"say": "¿Algo más?", "phrase": None}
 
     log = events(await simulate(s, db, tmp_path, caller, lambda _: Brain()))
-    emergency = [i for i, e in enumerate(log) if e.get("phrase") == "emergency"]
+    emergency = [
+        i
+        for i, e in enumerate(log)
+        if e["kind"] == "phrase_played" and e.get("phrase") == "emergency"
+    ]
     assert len(emergency) == 1
+    assert log[emergency[0] + 1]["kind"] == "transcript"
+    assert log[emergency[0] + 1]["phrase"] == "emergency"
     assert log[emergency[0] - 1]["text"] == "Y ahora tengo fiebre"
     escalation = next(e for e in log if e["kind"] == "escalation")
     assert escalation["reason"] == "red_flag_swelling_fever"

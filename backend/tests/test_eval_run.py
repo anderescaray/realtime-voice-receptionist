@@ -277,3 +277,10 @@ def test_judge_evidence():
         None,
     ]
     assert timeline[-1] == log[-1]
+
+
+def test_judge_gets_the_fixed_clock_to_check_same_day_offers():
+    event = dict(kind="call_started", now="2026-11-18T08:30:00+01:00", language="en", monotonic=50)
+    assert run.judge_timeline([event]) == [
+        dict(kind="call_started", now=event["now"], language="en")
+    ]

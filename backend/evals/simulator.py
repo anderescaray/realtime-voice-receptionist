@@ -55,7 +55,7 @@ class EvalControl:
         lang = self.session.language
         text = phrase_text(phrase_id, lang, self.site)
         self.session.log("phrase_played", phrase=phrase_id, language=lang, voice_set="none", secs=0)
-        self.session.log("transcript", role="agent", text=text, language=lang)
+        self.session.log("transcript", role="agent", text=text, language=lang, phrase=phrase_id)
 
 
 def events(path: Path) -> list[dict]:
