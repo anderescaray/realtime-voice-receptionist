@@ -20,8 +20,8 @@ class BrainLLM(Protocol):
 
 
 class AnthropicBrain:
-    def __init__(self):
-        self.client = AsyncAnthropic(api_key=config.ANTHROPIC_API_KEY)
+    def __init__(self, client=None):
+        self.client = client or AsyncAnthropic(api_key=config.ANTHROPIC_API_KEY)
 
     async def reply(self, system, messages, specs, *, tool_choice):
         reply = await self.client.messages.create(

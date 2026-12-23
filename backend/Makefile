@@ -23,6 +23,7 @@ costs:   ## cost and latency per call from data/calls/
 	uv run python -m scripts.call_costs
 
 .PHONY: evals
+MAX_USD ?= 1.50
 evals:
 	@test "$(LIVE)" = 1 || { echo "Real models require LIVE=1"; exit 2; }
-	uv run python -m evals.run --live
+	uv run python -m evals.run --live --max-usd $(MAX_USD)

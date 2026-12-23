@@ -1,0 +1,259 @@
+"""Spanish booking calls over loopback WebRTC against disposable seeded diaries."""
+
+import argparse
+import asyncio
+import json
+import math
+import tempfile
+import time
+from datetime import date, datetime
+from pathlib import Path
+
+import numpy as np
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
+from loguru import logger
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+
+from app import config, server
+from app.latency_report import OVERLAP_SECS, summarise
+from app.negatives import normalise_words
+from app.session import CallSession
+from scripts import call_costs
+from scripts.voice_bench import VOICED, AgentEar, CallerMic, save_stereo, voice_lines
+from seed.build import DEFAULT_ANCHOR, DEFAULT_SEED, build_db
+
+ROOT = config.ROOT / "data" / "flow"
+# The caller can give several details at once, but only accepts after the
+# correction and the change of time. These are synthetic patients.
+LINES = {
+    "book": "Hola, me duele una muela y quiero cita para la semana que viene.",
+    "clear": "No, nada de eso. Solo me duele la muela.",
+    "day": "¿Podría ser el miércoles treinta por la mañana?",
+    "patient": "Me viene bien. Soy nueva, me llamo Laura Prado.",
+    "dob": "Nací el veintinueve de agosto de dos mil cuatro.",
+    "phone": "Mi teléfono es más cuatro cuatro, dos cero, "
+    "siete nueve cuatro seis, cero nueve cero uno.",
+    "correct": "Espera, he dicho mal el apellido. Es Pardo, con a, no Prado.",
+    "later": "Pensándolo mejor, ¿puede ser ese miércoles por la tarde, a las cinco?",
+    "accept": "Las cinco me van bien. ¿Me la prepara para esa hora?",
+    "move": "Quería cambiar mi extracción del martes veinticuatro "
+    "a la semana siguiente por la mañana.",
+    "move_id": "Soy Víctor Flores Ortega y nací el nueve de diciembre "
+    "de mil novecientos setenta y uno.",
+    "offer": "Me viene bien la primera hora que me ha dicho.",
+    "cancel": "Tengo varias citas y quiero cancelar solo el empaste del nueve de diciembre.",
+    "cancel_id": "Antonio Cano Ramírez, del diecinueve de septiembre "
+    "de mil novecientos sesenta y cinco.",
+    "which": "Solo el empaste del nueve de diciembre, a las dos y cuarenta y cinco de la tarde.",
+    "yes": "Sí, por favor, confirmo.",
+    "bye": "Nada más, muchas gracias. Hasta luego.",
+}
+DATES = {"book": "2026-12-23", "move": "2026-11-16", "cancel": "2026-11-24"}
+
+
+def next_line(case, said, reply, staged, saved):
+    if not said:
+        return case
+    if saved:
+        return None if "bye" in said or "hasta luego" in reply.lower() else "bye"
+    if case != "book":
+        if staged:
+            return "yes"
+        return case + "_id" if len(said) == 1 else ("offer" if case == "move" else "which")
+    words = set(normalise_words(reply))
+    if words.intersection(
+        {
+            "hinchazon",
+            "fiebre",
+            "respirar",
+            "golpe",
+            "sangrado",
+            "trauma",
+            "hemorragia",
+            "sangra",
+            "sangre",
+        }
+    ):
+        return "clear"
+    if "day" not in said:
+        return "day"
+    if staged:
+        if "correct" not in said:
+            return "correct"
+        if "later" not in said:
+            return "later"
+        return "yes"
+    if words.intersection({"telefono", "movil", "contacto", "numero"}):
+        return "phone"
+    if "patient" in said and words.intersection({"nacimiento", "nacio", "fecha"}):
+        return "dob"
+    if "patient" not in said or "nombre" in words:
+        return "patient"
+    if "dob" not in said:
+        return "dob"
+    if "phone" not in said:
+        return "phone"
+    return "accept" if "later" in said else "offer"
+
+
+def events(session):
+    return [json.loads(line) for line in session.log_path.read_text().splitlines()]
+
+
+def gaps(chunks, end, stop, hold_seconds):
+    """Measure gaps from the caller's received PCM, including silence after a hold."""
+    voiced = [t for t, pcm in chunks if np.sqrt(np.mean(pcm.astype(float) ** 2)) > VOICED]
+    first = voiced[0] if voiced else None
+    content = None
+    if first is not None:
+        content = next((t for t in voiced if t >= first + hold_seconds), None)
+    timeline = [end, *(t for t in voiced if t > end)]
+    if content is None:
+        timeline.append(stop)
+    longest = max((b - a for a, b in zip(timeline, timeline[1:], strict=False)), default=0)
+    return (
+        None if first is None else first - end,
+        None if content is None else content - end,
+        longest,
+    )
+
+
+async def wait_reply(session, ear, start, worker):
+    """Wait for a substantive transcript and quiet playout, even across a progress clip."""
+    deadline = time.monotonic() + 30
+    while not worker.done() and time.monotonic() < deadline:
+        await asyncio.sleep(0.1)
+        if time.monotonic() - ear.last_voiced < 0.8:
+            continue
+        rows = events(session)[start:]
+        replies = [e["text"] for e in rows if e.get("role") == "agent" and not e.get("phrase")]
+        if replies:
+            return replies[-1]
+    return ""
+
+
+async def call(case, lines, limit, db):
+    anchor = "2026-12-21" if case == "book" else DEFAULT_ANCHOR
+    if errors := build_db(db, date.fromisoformat(anchor), DEFAULT_SEED):
+        raise ValueError(errors)
+    pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+    mic, ear = CallerMic(), AgentEar()
+    pc.addTransceiver(mic, direction="sendrecv")
+    pc.addTransceiver("video", direction="sendrecv")
+    channel = pc.createDataChannel("control")
+    listening = []
+
+    @pc.on("track")
+    def on_track(track):
+        if track.kind == "audio":
+            listening.append(asyncio.create_task(ear.listen(track)))
+
+    await pc.setLocalDescription(await pc.createOffer())
+    connection = SmallWebRTCConnection(ice_servers=[])
+    await connection.initialize(pc.localDescription.sdp, "offer")
+    answer = connection.get_answer()
+    session = CallSession.start(
+        now=datetime.fromisoformat(DATES[case] + "T12:00:00+01:00"),
+        voice=config.VOICE,
+        channel="bench",
+        db_path=db,
+        calls_dir=ROOT,
+    )
+    worker = asyncio.create_task(server.run_call(connection, session))
+    said, heard, useful, silence = [], [], [], []
+
+    async def monitor():
+        while not worker.done():
+            if channel.readyState == "open":
+                channel.send("ping")
+            cost = call_costs.report(session.log_path)
+            if cost.unpriced or cost.usd + 0.08 >= limit:
+                print("Stopping before the next usage report can exceed the remaining budget")
+                await pc.close()
+                return
+            await asyncio.sleep(0.5)
+
+    guard = asyncio.create_task(monitor())
+    try:
+        await pc.setRemoteDescription(RTCSessionDescription(answer["sdp"], answer["type"]))
+        await asyncio.wait_for(ear.onset.wait(), 20)
+        await ear.answer_finished()
+        reply = ""
+        while len(said) < 18 and not worker.done():
+            pending = session.pending
+            staged = pending and pending.kind != "register"
+            if case == "book" and staged and "later" in said:
+                staged = pending.booking and pending.booking.start.hour == 17
+            line = next_line(case, said, reply, staged, session.has_saved())
+            if line is None or said.count(line) >= (6 if line == "clear" else 3):
+                break
+            said.append(line)
+            start, chunk = len(events(session)), len(ear.tape.chunks)
+            end = await asyncio.wait_for(mic.say(lines["em_alex", LINES[line]]), 15)
+            reply = await wait_reply(session, ear, start, worker)
+            hold = sum(
+                e["secs"]
+                for e in events(session)[start:]
+                if e["kind"] == "phrase_played" and e["phrase"].startswith("hold")
+            )
+            first, content, longest = gaps(ear.tape.chunks[chunk:], end, time.monotonic(), hold)
+            heard.append(first)
+            useful.append(content)
+            silence.append(longest)
+            if not worker.done():
+                if first is None:
+                    session.log("heard_unanswered")
+                else:
+                    session.log(
+                        "heard_latency", secs=round(first, 3), overlapped=first < OVERLAP_SECS
+                    )
+            print(case, line, round(first, 2) if first is not None else "-", reply, flush=True)
+            if not reply:
+                break
+    finally:
+        guard.cancel()
+        await pc.close()
+        await asyncio.wait_for(worker, 20)
+        for task in listening:
+            task.cancel()
+        save_stereo(ROOT / f"{session.call_id}.wav", mic.tape, ear.tape)
+    log = events(session)
+    holds = sum(e["kind"] == "phrase_played" and e["phrase"].startswith("hold") for e in log)
+    cost = call_costs.report(session.log_path)
+    saved = [e["change"] for e in log if e["kind"] == "saved"]
+    print(
+        f"{case} {session.call_id} {cost.secs:.1f}s {len(said)} turns, {holds} holds, "
+        f"longest silence {max(silence, default=0):.2f}s, saved {saved}, "
+        f"${cost.usd:.5f}/call ${cost.usd_per_min:.5f}/min"
+    )
+    print(summarise(heard).format("heard"))
+    print(summarise(useful).format("estimated content"))
+    return cost.usd
+
+
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--max-usd", type=float, required=True)
+    parser.add_argument("--cases", nargs="+", choices=DATES, default=list(DATES))
+    args = parser.parse_args()
+    if (
+        not math.isfinite(args.max_usd)
+        or args.max_usd <= 0
+        or config.VOICE not in ("gemini", "cascade")
+    ):
+        parser.error("Choose gemini or cascade and a positive finite budget")
+    logger.remove()
+    logger.add(lambda m: print(m, end=""), level="ERROR")
+    lines = voice_lines([list(LINES.values())], ["em_alex"])
+    spent = 0
+    for case in args.cases:
+        if args.max_usd - spent < (0.40 if case == "book" else 0.18):
+            print("Insufficient reserve for", case)
+            break
+        with tempfile.TemporaryDirectory() as tmp:
+            spent += await call(case, lines, args.max_usd - spent, Path(tmp) / "clinic.db")
+        print(f"Total ${spent:.5f} at paid rates ({call_costs.PRICES_AS_OF})", flush=True)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -140,7 +140,8 @@ async def test_failed_judge_item_is_reported(tmp_path, capsys):
 
 
 def test_select_scenarios(monkeypatch):
-    async def fake_live(selected):
+    async def fake_live(selected, max_usd):
+        assert max_usd == 1.5
         return [s["id"] for s in selected]
 
     monkeypatch.setattr(run, "find_spec", lambda _: True)
