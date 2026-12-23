@@ -186,7 +186,7 @@ def test_voice_prompt_has_the_hand_off_and_no_clinic_facts(
     text = prompt.voice_prompt("en", catalogue.site.name)
     assert "ask_clinic" in text
     assert catalogue.site.name in text
-    assert "Do not greet the caller again" in text
+    assert "Speak the supplied greeting exactly once" in text
     assert "medical advice" in text
     assert "be quiet" in text
     # No calendar, no prices, no catalogue facts.
@@ -213,3 +213,16 @@ def test_voice_prompt_is_a_pure_function() -> None:
 def test_sources_read_no_wall_clock(name: str) -> None:
     source = (Path(__file__).resolve().parent.parent / name).read_text(encoding="utf-8")
     assert [token for token in FORBIDDEN_CLOCK if token in source] == []
+
+
+def test_greeting_switch(monkeypatch):
+    assert "recorded greeting" not in prompt.voice_prompt("es", "Clinic")
+    spoken = prompt.cascade_prompt(NOW, "es", None)
+    assert "recorded greeting" not in spoken
+    for phrase in ("emergency instruction", "one moment", "silence recovery", "closing"):
+        assert phrase in spoken.split("# 6. RECORDED PHRASES")[1].split("# 7.")[0]
+    monkeypatch.setattr(prompt, "GREETING_CLIP_ENABLED", True)
+    assert "Do not greet the caller again" in prompt.voice_prompt("es", "Clinic")
+    assert spoken.replace(
+        "The voice opens the call.", "The recorded greeting was played before your first turn."
+    ) == prompt.cascade_prompt(NOW, "es", None)

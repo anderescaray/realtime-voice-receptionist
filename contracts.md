@@ -492,6 +492,8 @@ The log is private: it holds transcripts and patient data. Only the console API 
 | `heard_unanswered` | – (a caller turn the page or the bench heard no answer to; §13) | Built (VO-06) |
 | `usage` | `service` `llm`\|`s2s`\|`stt`\|`tts`\|`brain`, `model`, token or character counts; an `s2s` model billed by time logs `live_seconds` instead (cumulative for the session: readers take the largest, never the sum) | Built (`brain`, `stt` to build; `live_seconds` VO-08) |
 | `brain_request` / `brain_reply` | `request`, `language` / `say`, `phrase`, `secs`, `error?` | To build |
+| `brain_error` | `error` (exception type) | VO-02 |
+| `ask_clinic_timing` | `id` (provider tool call), `ask_t` (call-relative seconds), `delay_secs` (final transcript time minus ask time, null if unmatched at next speech segment or call end) | VO-02 |
 | `tool_call` / `tool_result` | `id`, `name`, `args` / `id`, `ok`, `result` or `error`, `message` | To build |
 | `staged` | `change` (`register`\|`book`\|`register_book`\|`move`\|`cancel`), `details`, `operation_key` | To build |
 | `saved` | `change`, `operation_key`, `change_ids[]` (one id; for `register_book` the register id then the book id), `already_saved` | To build |

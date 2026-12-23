@@ -7,7 +7,9 @@ call at MAX_CALL_SECS and returns when the caller hangs up.
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
 
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.frames.frames import MetricsFrame
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTSUsageMetricsData
 from pipecat.observers.base_observer import BaseObserver, FramePushed
@@ -15,11 +17,118 @@ from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.workers.runner import WorkerRunner
 
-from app import config
+from app import config, prompt, tools
+from app.brain import Brain, unavailable
 from app.session import CallSession
+from app.voice.transcripts import Transcripts
+
+
+class CallControl:
+    def __init__(self):
+        self._active: list[str] = []
+
+    @property
+    def is_busy(self) -> bool:
+        return bool(self._active)
+
+    @contextmanager
+    def busy(self, reason: str):
+        self._active.append(reason)
+        try:
+            yield
+        finally:
+            self._active.remove(reason)
+
+    async def play(self, phrase_id: str) -> None:
+        raise NotImplementedError("phrase playback not available yet")
+
+    async def nudge(self) -> None:
+        raise NotImplementedError
+
+    async def end(self, phrase_id: str | None) -> None:
+        raise NotImplementedError
+
+
+def control_for(session: CallSession):
+    if session.control is None:
+        session.control = CallControl()
+    return session.control
+
+
+def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
+    control = control_for(session)
+
+    async def handle(params: FunctionCallParams):
+        language = session.language
+        try:
+            args = params.arguments
+            language = args["language"]
+            session.set_language(language)
+            with control.busy("brain"):
+                task = asyncio.create_task(brain.ask(args["request"], language))
+                session.brain_tasks.add(task)
+                task.add_done_callback(session.brain_tasks.discard)
+                result = await asyncio.shield(task)
+        except Exception as exc:
+            result = unavailable(session, language, exc)
+        await params.result_callback(result)
+
+    return FunctionSchema(
+        name="ask_clinic",
+        description=(
+            "Ask the clinic system about patients, appointments, availability, "
+            "prices, hours, location, insurance, urgent pain, or to make a change. "
+            "Always use it before stating any clinic fact."
+        ),
+        properties={
+            "request": {
+                "type": "string",
+                "description": (
+                    "What the caller wants, with every detail they gave, in their words"
+                ),
+            },
+            "language": {"type": "string", "enum": ["es", "en"]},
+        },
+        required=["request", "language"],
+        handler=handle,
+    )
+
+
+class ClinicFunction(FunctionSchema):
+    """Keep the original schema, including constraints Pipecat does not model."""
+
+    def __init__(self, spec, handler):
+        self.parameters = spec["parameters"]
+        super().__init__(
+            name=spec["name"],
+            description=spec["description"],
+            properties=self.parameters["properties"],
+            required=self.parameters["required"],
+            handler=handler,
+        )
+
+    def to_default_dict(self):
+        return dict(name=self.name, description=self.description, parameters=self.parameters)
+
+
+def clinic_tools(session: CallSession) -> list[FunctionSchema]:
+    control = control_for(session)
+
+    async def handle(params: FunctionCallParams):
+        with control.busy(params.function_name):
+            result = await tools.call_tool(
+                session,
+                params.function_name,
+                dict(params.arguments),
+                tool_call_id=params.tool_call_id,
+            )
+        await params.result_callback(result)
+
+    return [ClinicFunction(spec, handle) for spec in tools.tools_for_session(session)]
 
 
 class UsageLogger(BaseObserver):
@@ -98,31 +207,28 @@ async def run_pipeline(
     usage: UsageLogger,
     params: PipelineParams | None = None,
 ) -> None:
+    control_for(session)
     params = params or PipelineParams()
     params.enable_metrics = True
     params.enable_usage_metrics = True
+    transcripts = Transcripts(session)
     worker = PipelineWorker(
         pipeline,
         params=params,
-        observers=[latency_observer(session), usage],
+        observers=[latency_observer(session), usage, transcripts],
         enable_rtvi=False,
     )
 
-    @aggregators.user().event_handler("on_user_turn_message_added")
-    async def on_caller_said(aggregator, message):
-        if message.content:
-            session.log("transcript", role="caller", text=message.content)
-
     @aggregators.assistant().event_handler("on_assistant_turn_stopped")
     async def on_agent_said(aggregator, message):
-        if message.content:
-            session.log(
-                "transcript", role="agent", text=message.content, interrupted=message.interrupted
-            )
+        transcripts.agent_said(message)
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
-        await greet(worker)
+        if prompt.GREETING_CLIP_ENABLED:
+            await control_for(session).play("greeting")
+        else:
+            await greet(worker)
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
@@ -141,3 +247,8 @@ async def run_pipeline(
         await runner.run()
     finally:
         cap.cancel()
+        try:
+            await transcripts.close()
+        finally:
+            # The server finishes the session and closes its database on return.
+            await asyncio.gather(*session.brain_tasks, return_exceptions=True)
