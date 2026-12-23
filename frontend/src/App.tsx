@@ -1,6 +1,7 @@
 import { useHashRoute } from "./hooks/useHashRoute";
 import { useLang } from "./hooks/useLang";
 import { t, type Lang } from "./i18n";
+import { Calendar } from "./pages/Calendar";
 import { Landing } from "./pages/Landing";
 import { Studio } from "./pages/Studio";
 
@@ -31,7 +32,7 @@ export function App() {
   const route = useHashRoute();
 
   return (
-    <div className="app-shell">
+    <div className={route === "calendar" ? "app-shell app-shell--wide" : "app-shell"}>
       <header className="site-header">
         <div className="site-header__brand">
           <span className="site-header__name">{t(lang, "productName")}</span>
@@ -47,11 +48,25 @@ export function App() {
           >
             {t(lang, "navStudio")}
           </a>
+          {import.meta.env.DEV ? (
+            <a
+              href="#/calendar"
+              className={route === "calendar" ? "nav-link nav-link--active" : "nav-link"}
+            >
+              {t(lang, "navCalendar")}
+            </a>
+          ) : null}
         </nav>
         <LangSwitch lang={lang} onChange={setLang} />
       </header>
 
-      {route === "studio" ? <Studio lang={lang} /> : <Landing lang={lang} />}
+      {import.meta.env.DEV && route === "calendar" ? (
+        <Calendar lang={lang} />
+      ) : route === "studio" ? (
+        <Studio lang={lang} />
+      ) : (
+        <Landing lang={lang} />
+      )}
     </div>
   );
 }
