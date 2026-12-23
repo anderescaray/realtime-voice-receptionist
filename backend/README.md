@@ -27,7 +27,7 @@ start downloads the Kokoro voice (about 330 MB, into `~/.cache/pipecat/kokoro-on
 |---|---|
 | `cascade` | Option B: Deepgram speech-to-text, Claude Haiku, Kokoro speech on this machine |
 | `gemini` | Option A1: Gemini Live (`gemini-3.8-live`), speech to speech. Needs `GOOGLE_API_KEY` |
-| `openai` | Option A2: OpenAI GPT-Live-1, speech to speech. Not built yet; refuses to start |
+| `openai` | Option A2: OpenAI Live (`gpt-live-1`), speech to speech. Needs `OPENAI_API_KEY` |
 | `none` | Silent stub for plumbing tests |
 
 Cascade settings: `DEEPGRAM_MODEL` (`flux-general-multi` by default, or `nova-3` with

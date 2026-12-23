@@ -10,9 +10,8 @@ The contract every layer keeps:
   the server does, after the layer returns.
 
 Layers: `cascade` (option B: Deepgram -> Claude -> Kokoro), the speech-to-speech
-options `gemini` (A1: Gemini Live) and `openai` (A2: OpenAI GPT-Live-1, not built
-yet), and `none` (silent stub for plumbing tests). app/voice/common.py has the
-plumbing they share.
+options `gemini` (A1: Gemini Live) and `openai` (A2: OpenAI GPT-Live-1), and `none`
+(silent stub for plumbing tests). app/voice/common.py has the plumbing they share.
 """
 
 import importlib

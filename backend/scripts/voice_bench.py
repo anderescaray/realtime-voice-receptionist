@@ -71,7 +71,11 @@ WAV_RATE = 24_000
 # before; anything earlier than that is placed at its own time.
 MAX_SLIP_SECS = 0.1
 # Paid-tier cost of one ~1.5 min scripted call, for --max-usd, by voice layer.
-EXPECTED_USD_PER_CALL = {"cascade": 0.0093 * 1.5, "gemini": 0.05}
+EXPECTED_USD_PER_CALL = {
+    "cascade": 0.0093 * 1.5,
+    "gemini": 0.05,
+    "openai": 0.05 * 1.5,  # gpt-live-1 at $0.05/min
+}
 
 
 class Tape:
