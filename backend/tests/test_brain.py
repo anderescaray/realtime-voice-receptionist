@@ -107,7 +107,10 @@ def action(name, **args):
     return {"content": [{"type": "tool_use", "id": name, "name": name, "input": args}]}
 
 
-async def test_booking_correction_requires_fresh_agreement_and_only_repeats_time(tmp_path):
+@pytest.mark.parametrize(("explicit", "batched"), [(True, True), (True, False), (False, False)])
+async def test_booking_correction_requires_fresh_agreement_and_only_repeats_time(
+    tmp_path, explicit, batched
+):
     from app import tools
     from tests.session_fixtures import find_bookable_slot
 
@@ -117,13 +120,15 @@ async def test_booking_correction_requires_fresh_agreement_and_only_repeats_time
     patient = {"first": "Laura", "last1": "Prado", "dob": "2004-08-29", "phone": "+442079460901"}
     await tools.call_tool(s, "find_patient", {"name": "Laura Prado", "dob": patient["dob"]})
     book = action("book", slot_id=slot_id, patient_id="p_new1", treatment=slot.treatment)
+    correction = [action("register_patient", **{**patient, "last1": "Pardo"}), book]
+    if batched:
+        correction = [{"content": correction[0]["content"] + book["content"]}]
     fake = AsyncMock()
     fake.reply.side_effect = [
         action("register_patient", **patient),
         book,
-        action("discard_pending"),
-        action("register_patient", **{**patient, "last1": "Pardo"}),
-        book,
+        *([] if explicit else [action("discard_pending")]),
+        *correction,
         action("confirm_pending"),
         {"content": [{"type": "text", "text": "¿La guardo?"}]},
         action("confirm_pending"),
@@ -138,13 +143,19 @@ async def test_booking_correction_requires_fresh_agreement_and_only_repeats_time
 
     first = await turn("Soy nueva, la primera cita me viene bien")
     assert "Laura Prado" in first and "agosto" not in first and "¿La guardo?" in first
-    second = await turn("Espera, es Laura Pardo")
+    second = await turn(
+        "He dicho mal el apellido. Es Laura Pardo." if explicit else "Espera, es Laura Pardo"
+    )
     assert "Laura Pardo" in second and "Prado" not in second and len(second) < len(first)
     assert "agosto" not in second and s.pending and not s.has_saved()
     await turn("No, espera")
     assert s.pending and not s.has_saved()
     assert await turn("Sí, por favor") == "Su cita queda reservada."
-    assert fake.reply.await_count == 8 and s.has_saved()
+    assert fake.reply.await_count == 8 - int(explicit) - int(batched) and s.has_saved()
+    patient = s.db.execute(
+        "SELECT last_name1 FROM patients WHERE created_by_call=?", (s.call_id,)
+    ).fetchone()
+    assert patient[0] == "Pardo"
     s.finish()
     events = read_events(s)
     assert len([e for e in events if e["kind"] == "outcome"]) == 1
@@ -168,3 +179,50 @@ async def test_same_batch_cannot_stage_and_confirm(tmp_path):
     assert s.pending and not s.has_saved()
     assert not any(e.get("name") == "confirm_pending" for e in read_events(s))
     s.finish()
+
+
+async def test_cancel_refusal_reasks_once_then_requires_new_yes(tmp_path):
+    from app import tools
+    from tests.session_fixtures import find_future_appointment
+
+    s = make_session(tmp_path, db_path=build_seeded_db(tmp_path), language="en")
+    visit = find_future_appointment(s.db, now=s.now)
+    s.identify(visit["patient_id"])
+    await tools.call_tool(s, "list_appointments", {"patient_id": visit["patient_id"]})
+    fake = AsyncMock()
+    fake.reply.side_effect = [
+        action("cancel", appointment_id=visit["appointment_id"]),
+        action("confirm_pending"),
+        action("confirm_pending"),
+    ]
+    brain = Brain(s, llm=fake)
+    first = await brain.ask("Please cancel it.", "en")
+    s.log("transcript", role="agent", text=first["say"])
+    assert "cancel" in first["say"] and not s.has_saved()
+    s.log("transcript", role="caller", text="Yes, cancel that one")
+    again = await brain.ask("Yes, cancel that one", "en")
+    assert "yes or no" in again["say"] and not s.has_saved()
+    s.log("transcript", role="caller", text="Yes, please")
+    await brain.ask("Yes, please", "en")
+    assert s.has_saved()
+    s.finish()
+
+
+async def test_a_goodbye_before_the_outcome_tool_survives_an_empty_final(tmp_path):
+    s = make_session(tmp_path)
+    fake = AsyncMock()
+    final = action("record_no_action", reason="info_only")
+    final["content"].insert(0, {"type": "text", "text": "Hasta luego."})
+    fake.reply.side_effect = [final, {"content": []}]
+    result = await Brain(s, llm=fake).ask("Gracias, adiós.", "es")
+    assert result["say"] == "Hasta luego." and s.can_say_goodbye()
+    s.finish()
+    assert not any(e["kind"] == "brain_error" for e in read_events(s))
+
+
+async def test_empty_retry_is_speech_only(tmp_path):
+    fake = AsyncMock()
+    fake.reply.side_effect = [{"content": []}, ANSWER]
+    result = await Brain(make_session(tmp_path), llm=fake).ask("Hola", "es")
+    assert result["say"] == "Vale."
+    assert fake.reply.call_args.kwargs["tool_choice"] == {"type": "none"}

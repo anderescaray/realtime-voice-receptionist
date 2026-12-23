@@ -559,3 +559,27 @@ async def test_local_turn_preserves_new_patient_context_once(tmp_path):
     }
     assert not obs.take_local_turns() and s.last_caller_text.text == "No."
     await obs.close()
+
+
+async def test_current_words_take_priority_over_an_incomplete_summary(tmp_path):
+    import json
+
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    brain = AsyncMock()
+    tool = common.ask_clinic_tool(s, brain)
+    s.control.transcripts = obs
+    await send(1, VADUserStartedSpeakingFrame())
+    await send(2, TranscriptionFrame("Soy nueva. Laura Prado.", "", ""), FrameDirection.UPSTREAM)
+    await send(3, VADUserStoppedSpeakingFrame())
+    await send(4, ask_frame())
+    await tool.handler(
+        SimpleNamespace(
+            arguments={"language": "es", "request": "Laura Prado"}, result_callback=AsyncMock()
+        )
+    )
+    assert json.loads(brain.ask.call_args.args[0]) == {
+        "current_request": "Soy nueva. Laura Prado.",
+        "voice_summary": "Laura Prado",
+    }
+    await obs.close()

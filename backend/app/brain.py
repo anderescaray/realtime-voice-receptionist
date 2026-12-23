@@ -2,13 +2,15 @@
 
 import asyncio
 import json
+import re
+import secrets
 from contextlib import suppress
 from typing import Protocol
 
 from anthropic import AsyncAnthropic
 
 from app import config, tools
-from app.confirmation import Readback, receipt
+from app.confirmation import Readback, correcting_registration, receipt
 from app.session import CallSession
 
 
@@ -52,6 +54,7 @@ class Brain:
         self.llm = llm
         self.history: list[dict] = []
         self._lock = asyncio.Lock()
+        self._system = None
         self._readback: Readback | None = None
 
     async def ask(self, request: str, language: str) -> dict:
@@ -69,11 +72,27 @@ class Brain:
     async def _run(self, request: str) -> dict:
         if self.llm is None:
             self.llm = AnthropicBrain()
-        system = self.session.instructions(brain=True)
+        # The call clock, starting language and catalogue form a stable prefix.
+        # Subsequent turns can switch language without changing tool history.
+        if self._system is None:
+            self._system = self.session.instructions(brain=True)
+        system = self._system
         specs = tools.tools_for_session(self.session)
         messages = [*self.history, {"role": "user", "content": request}]
         remaining = 6
         staged_here = False
+        # Treat an explicit registration correction as a real tool step so
+        # neither the draft nor the model's history retains a stale name.
+        if correcting_registration(self.session, request):
+            await self._drop_registration(messages)
+            remaining -= 1
+        # A mixed-language request can explicitly switch languages before
+        # the speech provider's language tag catches up.
+        switch = re.search(
+            r"\b(speak|in|en|hablar) (english|spanish|inglés|español)\b", request, re.I
+        )
+        prior_answer = None
+        retried_empty = False
         phrase = None
         while True:
             reply = await self.llm.reply(
@@ -94,6 +113,17 @@ class Brain:
             calls = [b for b in blocks if b["type"] == "tool_use"]
             if not calls:
                 say = " ".join(b["text"] for b in blocks if b["type"] == "text").strip()
+                if not say and prior_answer:
+                    # Haiku sometimes says goodbye in the same response as
+                    # record_no_action and sends an empty turn after its result.
+                    say = prior_answer
+                    messages[-1]["content"] = say
+                if not say and not retried_empty:
+                    # Retry only speech, never re-run a completed batch of tools.
+                    messages.pop()
+                    remaining = 0
+                    retried_empty = True
+                    continue
                 if not say:
                     raise ValueError("empty brain reply")
                 self.history = messages
@@ -120,6 +150,17 @@ class Brain:
                 },
             ]
             direct = None
+            prior_answer = None
+            # A combined registration and booking ends with the same trusted
+            # summary as two separate tool calls. Do not speak over errors,
+            # other questions or a request that also tried to confirm.
+            names = [c["name"] for c in calls]
+            terminal = len(calls) == 1 or names in (
+                ["register_patient", "book"],
+                ["discard_pending", "register_patient", "book"],
+                ["discard_pending", "book"],
+                ["discard_pending", "move"],
+            )
             for call, entry in zip(calls, results, strict=True):
                 if remaining:
                     remaining -= 1
@@ -129,14 +170,36 @@ class Brain:
                     result = await tools.call_tool(
                         self.session, call["name"], call["input"], tool_call_id=call["id"]
                     )
+                    if (
+                        len(calls) == 1
+                        and call["name"] == "record_no_action"
+                        and self.session.can_say_goodbye()
+                    ):
+                        prior_answer = " ".join(
+                            b["text"] for b in blocks if b["type"] == "text"
+                        ).strip()
+                    if (
+                        len(calls) == 1
+                        and result.get("error") == "caller_said_no"
+                        and not result.get("discarded")
+                        and self.session.pending
+                        and self.session.pending.kind == "cancel"
+                    ):
+                        direct = (
+                            "Solo necesito un sí o un no. ¿La cancelo?"
+                            if self.session.language == "es"
+                            else "Just yes or no, please. Shall I cancel it?"
+                        )
                     if result.get("emergency_phrase_played"):
                         phrase = "emergency"
                     if result.get("ok"):
                         name = call["name"]
                         if name in ("register_patient", "book", "move", "cancel"):
                             staged_here = True
-                        if len(calls) == 1 and not phrase:
+                        if terminal and call is calls[-1] and not phrase and not switch:
                             direct = self._spoken_result(name, result)
+                    else:
+                        terminal = False
                     content = json.dumps(result, ensure_ascii=False)
                 else:
                     content = "Tool limit reached. Answer now."
@@ -145,7 +208,23 @@ class Brain:
 
             if direct:
                 self.history = [*messages, {"role": "assistant", "content": direct}]
-                return {"say": direct, "phrase": None}
+                return {"say": direct, "phrase": phrase}
+
+    async def _drop_registration(self, messages):
+        call_id = f"tc_{secrets.token_hex(4)}"
+        result = await tools.call_tool(self.session, "discard_pending", {}, tool_call_id=call_id)
+        if not result.get("ok"):
+            raise ValueError("could not discard previous draft")
+        call = {"type": "tool_use", "id": call_id, "name": "discard_pending", "input": {}}
+        reply = {
+            "type": "tool_result",
+            "tool_use_id": call_id,
+            "content": json.dumps(result, ensure_ascii=False),
+        }
+        messages.extend(
+            [{"role": "assistant", "content": [call]}, {"role": "user", "content": [reply]}]
+        )
+        self.history = [*messages, {"role": "assistant", "content": "Previous draft discarded."}]
 
     def _spoken_result(self, name: str, result: dict) -> str | None:
         """Only terminal, successful actions can skip the next inference."""

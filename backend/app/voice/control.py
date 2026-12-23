@@ -46,8 +46,8 @@ def hold_delay(request: str, silence: float) -> float:
     # Wait for evidence the lookup isn't a quick answer. Include the time
     # already spent endpointing and making the tool call in the caller's wait.
     lookup = LOOKUP.search(request) or (DIARY.search(request) and not SYMPTOMS.search(request))
-    minimum = 0.64 if lookup else 1.05
-    return min(config.HOLD_PHRASE_SECS, max(minimum, 1.52 - silence))
+    minimum = 0.65 if lookup else 1.23
+    return min(config.HOLD_PHRASE_SECS, max(minimum, 1.50 - silence))
 
 
 @dataclass
