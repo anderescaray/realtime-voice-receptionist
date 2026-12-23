@@ -226,3 +226,48 @@ async def test_empty_retry_is_speech_only(tmp_path):
     result = await Brain(make_session(tmp_path), llm=fake).ask("Hola", "es")
     assert result["say"] == "Vale."
     assert fake.reply.call_args.kwargs["tool_choice"] == {"type": "none"}
+
+
+def test_suggested_time_must_be_a_returned_start_not_the_end():
+    from app.confirmation import checked_offer
+
+    slots = [
+        {
+            "practitioner_name": "Elena Torres",
+            "start": {
+                "iso": "2026-11-18T08:00:00+01:00",
+                "spoken": "miércoles 18 de noviembre a las ocho de la mañana",
+            },
+            "end": {"iso": "2026-11-18T08:30:00+01:00"},
+        }
+    ]
+    wrong = "Tengo cita el miércoles a las ocho y media de la mañana. ¿Le va bien?"
+    fixed = checked_offer(wrong, slots, "es")
+    assert "a las ocho de la mañana" in fixed and "media" not in fixed
+    assert checked_offer(fixed, slots, "es") == fixed
+    negative = "No tengo cita a las ocho y media. ¿Le sirve por la tarde?"
+    assert checked_offer(negative, slots, "es") == negative
+    assert checked_offer(wrong, [], "es") == wrong
+
+
+async def test_brain_shows_only_starts_to_the_model_but_logs_full_slots(tmp_path):
+    import json
+
+    from tests.session_fixtures import find_bookable_slot
+
+    s = make_session(tmp_path, db_path=build_seeded_db(tmp_path), language="en")
+    slot = find_bookable_slot(s.db, now=s.now)
+    fake = AsyncMock()
+    fake.reply.side_effect = [
+        action("search_availability", treatment=slot.treatment),
+        {"content": [{"type": "text", "text": "Which day would you prefer?"}]},
+    ]
+    brain = Brain(s, llm=fake)
+    await brain.ask("I need an appointment", "en")
+    assert "English" in brain.history[0]["content"]
+    presented = json.loads(brain.history[2]["content"][0]["content"])["slots"]
+    actual = next(e["result"]["slots"] for e in read_events(s) if e["kind"] == "tool_result")
+    assert actual and all("end" in slot for slot in actual)
+    assert all("end" not in slot for slot in presented)
+    assert [a["start"] for a in actual] == [b["start"] for b in presented]
+    s.finish()

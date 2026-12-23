@@ -996,6 +996,10 @@ class CallSession:
         """True if `note(evidence)` was called in this call."""
         return evidence in self._evidence
 
+    @property
+    def emergency_referred(self) -> bool:
+        return any(event["urgency"] == "emergency" for event in self._escalations)
+
     def can_say_goodbye(self) -> bool:
         return self.pending is None and bool(
             self.has_saved() or self._message_taken or self._no_action_reason

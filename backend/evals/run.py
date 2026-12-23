@@ -24,7 +24,8 @@ def judge_timeline(log: list[dict]) -> list[dict]:
         "tool_call": ("id", "name", "args"),
         "tool_result": ("id", "ok", "error"),
         "escalation": ("reason", "urgency", "trigger", "red_flags", "repeat"),
-        "saved": ("change",),
+        "staged": ("change", "operation_key"),
+        "saved": ("change", "operation_key"),
         "discarded": ("change", "by"),
         "outcome": ("result", "no_action_reason", "derived"),
     }
@@ -43,6 +44,8 @@ def judge_timeline(log: list[dict]) -> list[dict]:
         if kind == "tool_call":
             calls[event["id"]] = event["name"]
         elif kind == "tool_result" and event["ok"]:
+            if calls.get(event["id"]) == "find_patient":
+                entry["matched"] = bool(event["result"].get("identified"))
             keys = result_fields.get(calls.get(event["id"]))
             if keys:
                 result = event["result"]

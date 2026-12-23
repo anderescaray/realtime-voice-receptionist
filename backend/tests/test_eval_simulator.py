@@ -111,3 +111,15 @@ def test_missing_brain(monkeypatch):
     monkeypatch.setitem(sys.modules, "app.brain", None)
     with pytest.raises(RuntimeError, match="the brain lands with VO-02"):
         default_brain(None)
+
+
+async def test_invalid_grade_json_is_retried_but_a_negative_grade_is_final():
+    from unittest.mock import AsyncMock
+
+    s = scenario("info-en-01")
+    grades = [{"pass": False, "reason": "Missing evidence"}] * (3 + len(s["judge"]))
+    model = AsyncMock()
+    model.send.side_effect = ["invalid output", json.dumps(grades)]
+    checks = await judge(model, s, [])
+    assert model.send.await_count == 2
+    assert all(not grade["pass"] for grade in checks.values())

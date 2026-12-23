@@ -2,11 +2,37 @@
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 from app import clinic
 from app.negatives import normalise_words
+from app.readback import TimeMention, check_readback, find_mentions
 from app.session import CallSession
 from app.spoken import spoken_time
+
+
+def checked_offer(say: str, slots: list[dict], language: str) -> str:
+    """Catch a single proposed time that isn't a start in this search.
+
+    Rebuild the offer from a real result. The caller still has to choose it
+    and then separately confirm the staged appointment.
+    """
+    if not slots or sum(isinstance(m, TimeMention) for m in find_mentions(say)) != 1:
+        return say
+    # Leave explanations about unavailable times, refusals and medical
+    # referrals intact. This check is for affirmative single-slot offers.
+    if re.search(r"\b(no|sin|urgencias|112|cannot|unavailable|sorry|can't)\b", say, re.I):
+        return say
+    if any(
+        check_readback(datetime.fromisoformat(slot["start"]["iso"]), [say]) is None
+        for slot in slots
+    ):
+        return say
+    first = slots[0]
+    when, doctor = first["start"]["spoken"], first["practitioner_name"]
+    if language == "es":
+        return f"Tengo un hueco el {when} con {doctor}. ¿Le viene bien?"
+    return f"I have an opening on {when} with {doctor}. Would that work?"
 
 
 def correcting_registration(session: CallSession, request: str) -> bool:

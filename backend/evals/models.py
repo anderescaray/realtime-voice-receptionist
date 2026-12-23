@@ -67,9 +67,16 @@ async def next_turn(model: TextModel, scenario: dict, conversation: list[dict]):
 async def judge(model: TextModel, scenario: dict, conversation: list[dict]) -> dict:
     rubric = json.loads(Path(__file__).with_name("rubric.json").read_text(encoding="utf-8"))
     items = rubric["items"] + scenario["judge"]
-    grades = await request_json(
-        model, rubric["instructions"], dict(items=items, conversation=conversation)
+    instructions = rubric["instructions"] + (
+        " The book, move, cancel and register_patient tools stage drafts. "
+        "Only a saved event is a committed change. Use the call clock for lead times."
     )
+    data = dict(items=items, conversation=conversation)
+    try:
+        grades = await request_json(model, instructions, data)
+    except json.JSONDecodeError:
+        # Retry malformed transport output once, never a valid negative grade.
+        grades = await request_json(model, instructions, data)
     if not isinstance(grades, list) or len(grades) != len(items):
         raise ValueError("Expected one judge grade per item")
     checks = {}

@@ -10,7 +10,7 @@ from typing import Protocol
 from anthropic import AsyncAnthropic
 
 from app import config, tools
-from app.confirmation import Readback, correcting_registration, receipt
+from app.confirmation import Readback, checked_offer, correcting_registration, receipt
 from app.session import CallSession
 
 
@@ -78,7 +78,13 @@ class Brain:
             self._system = self.session.instructions(brain=True)
         system = self._system
         specs = tools.tools_for_session(self.session)
-        messages = [*self.history, {"role": "user", "content": request}]
+        content = request
+        if self.session.language == "en":
+            # The catalogue and most examples are Spanish even on English calls.
+            content = (
+                "Caller language: English. Reply in English unless asked to switch.\n" + request
+            )
+        messages = [*self.history, {"role": "user", "content": content}]
         remaining = 6
         staged_here = False
         # Treat an explicit registration correction as a real tool step so
@@ -93,6 +99,7 @@ class Brain:
         )
         prior_answer = None
         retried_empty = False
+        offer_slots = []
         phrase = None
         while True:
             reply = await self.llm.reply(
@@ -126,6 +133,11 @@ class Brain:
                     continue
                 if not say:
                     raise ValueError("empty brain reply")
+                if offer_slots and not phrase and not self.session.emergency_referred:
+                    checked = checked_offer(say, offer_slots, self.session.language)
+                    if checked != say:
+                        say = checked
+                        messages[-1]["content"] = say
                 self.history = messages
                 return {"say": say, "phrase": phrase}
             if not remaining:
@@ -194,6 +206,20 @@ class Brain:
                         phrase = "emergency"
                     if result.get("ok"):
                         name = call["name"]
+                        if name == "search_availability":
+                            offer_slots = result["slots"]
+                            # Keep the complete result in the tool log. The spoken
+                            # offer only needs start times. Adjacent end times
+                            # are easy to mistake for the next available start.
+                            result = {
+                                **result,
+                                "slots": [
+                                    {key: value for key, value in slot.items() if key != "end"}
+                                    for slot in offer_slots
+                                ],
+                            }
+                        if name in ("book", "cancel", "move", "take_message"):
+                            offer_slots = []
                         if name in ("register_patient", "book", "move", "cancel"):
                             staged_here = True
                         if terminal and call is calls[-1] and not phrase and not switch:
@@ -230,7 +256,14 @@ class Brain:
         """Only terminal, successful actions can skip the next inference."""
         if name == "confirm_pending":
             self._readback = None
-            return receipt(result["change"], self.session.language)
+            answer = receipt(result["change"], self.session.language)
+            if self.session.emergency_referred and result["change"] in ("register_book", "book"):
+                answer += (
+                    " La cita no sustituye ir a urgencias ahora."
+                    if self.session.language == "es"
+                    else " This visit cannot replace emergency care now."
+                )
+            return answer
         if name in ("book", "move", "cancel"):
             current = Readback.staged(self.session, result)
             if current is not None:
