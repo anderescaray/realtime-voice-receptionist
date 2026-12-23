@@ -205,3 +205,34 @@ async def test_unlimited_local_calls(verifier, monkeypatch):
         assert server.limit.counts == {}
         assert server.run_call.call_count == 30
         verifier.assert_not_called()
+
+
+@pytest.mark.parametrize("draining", [True, False])
+async def test_cap_lets_brain_finish(tmp_path, monkeypatch, draining):
+    """The cap can fire while the layer runs or while it already drains the brain."""
+    session = CallSession.start(now=NOW.astimezone(MADRID), calls_dir=tmp_path)
+
+    async def brain():
+        await asyncio.sleep(0.1)
+        session.log("brain_reply")
+
+    async def layer(transport, session):
+        task = asyncio.create_task(brain())
+        session.brain_tasks.add(task)
+        task.add_done_callback(session.brain_tasks.discard)
+        try:
+            if not draining:
+                await asyncio.Future()
+        finally:
+            await asyncio.gather(*session.brain_tasks, return_exceptions=True)
+
+    monkeypatch.setattr(server.voice, "run_call", layer)
+    monkeypatch.setattr(server, "SmallWebRTCTransport", Mock())
+    monkeypatch.setattr(server, "CLEANUP_SECS", 0.02)
+    monkeypatch.setattr(config, "MAX_CALL_SECS", 0.01)
+    monkeypatch.setattr(server, "CAP_GRACE", 0.01)
+    await asyncio.wait_for(server.run_call(Mock(disconnect=AsyncMock()), session), 1)
+    await asyncio.sleep(0.15)  # a late write would land here
+    events = [json.loads(line)["kind"] for line in session.log_path.read_text().splitlines()]
+    assert events[-3:] == ["brain_reply", "outcome", "call_ended"]
+    assert not session.brain_tasks

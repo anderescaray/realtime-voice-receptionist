@@ -38,6 +38,7 @@ STATIC = Path(__file__).parent / "static"
 steady_clock.install()
 
 CAP_GRACE = 3.0
+CLEANUP_SECS = 2.0
 limit = admission.DailyLimit()
 ACTIVE: dict[str, CallSession] = {}  # by WebRTC peer-connection id
 TASKS: set[asyncio.Task] = set()
@@ -81,17 +82,22 @@ async def run_call(connection: SmallWebRTCConnection, session: CallSession) -> N
             if done:
                 await layer
             else:
-                layer.cancel()
+                if not session.brain_tasks:
+                    layer.cancel()
                 session.log("call_cap_reached", secs=config.MAX_CALL_SECS)
-                async with asyncio.timeout(2):
+                async with asyncio.timeout(CLEANUP_SECS):
                     await connection.disconnect()
         finally:
             if not layer.done():
+                if session.brain_tasks:
+                    # A hand-off may be saving a change. Cancelling the layer could cut it,
+                    # and finishing first would let it write after the outcome.
+                    await asyncio.wait(set(session.brain_tasks), timeout=config.BRAIN_TIMEOUT_SECS)
                 if not layer.cancelling():
                     layer.cancel()
-                await asyncio.wait({layer}, timeout=2)
+                await asyncio.wait({layer}, timeout=CLEANUP_SECS)
             if not layer.done():
-                logger.warning("Voice cleanup exceeded 2s for {}", session.call_id)
+                logger.warning("Voice cleanup exceeded {}s for {}", CLEANUP_SECS, session.call_id)
                 TASKS.add(layer)
                 layer.add_done_callback(TASKS.discard)
             elif layer.cancelling() and not layer.cancelled() and (error := layer.exception()):
