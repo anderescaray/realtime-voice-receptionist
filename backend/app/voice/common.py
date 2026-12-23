@@ -6,6 +6,7 @@ call at MAX_CALL_SECS and returns when the caller hangs up.
 """
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from dataclasses import replace
@@ -31,6 +32,7 @@ from app.voice.transcripts import Transcripts
 class CallControl:
     def __init__(self):
         self._active: list[str] = []
+        self.transcripts: Transcripts | None = None
 
     @property
     def is_busy(self) -> bool:
@@ -70,7 +72,16 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
             language = args["language"]
             session.set_language(language)
             with control.busy("brain"):
-                task = asyncio.create_task(brain.ask(args["request"], language))
+                request = args["request"]
+                if control.transcripts and (prior := control.transcripts.take_local_turns()):
+                    request = json.dumps(
+                        {
+                            "earlier_caller_details_never_consent": prior,
+                            "current_request": request,
+                        },
+                        ensure_ascii=False,
+                    )
+                task = asyncio.create_task(brain.ask(request, language))
                 session.brain_tasks.add(task)
                 task.add_done_callback(session.brain_tasks.discard)
                 result = await asyncio.shield(task)
@@ -232,6 +243,7 @@ async def run_pipeline(
     params.enable_metrics = True
     params.enable_usage_metrics = True
     transcripts = Transcripts(session)
+    control_for(session).transcripts = transcripts
     worker = PipelineWorker(
         pipeline,
         params=params,

@@ -97,6 +97,7 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
             model=config.ANTHROPIC_MODEL,
             system_instruction=session.instructions(),
             max_tokens=300,
+            system_prompt_cache_ttl="5m",
         ),
     )
     tts = make_tts()

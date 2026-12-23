@@ -530,3 +530,32 @@ async def test_latency_uses_call_clock_even_on_a_wall_clock_step(tmp_path):
     assert stop.timestamp == 66.6
     assert [e["secs"] for e in read_events(s) if e["kind"] == "latency"] == [4]
     assert read_events(s)[-1]["total_secs"] == 4
+
+
+async def test_local_turn_preserves_new_patient_context_once(tmp_path):
+    import json
+
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    brain = AsyncMock()
+    tool = common.ask_clinic_tool(s, brain)
+    s.control.transcripts = obs
+    await send(1, VADUserStartedSpeakingFrame())
+    await send(2, TranscriptionFrame("Soy nueva.", "", ""), FrameDirection.UPSTREAM)
+    await send(3, VADUserStoppedSpeakingFrame())
+    await send(4, BotStartedSpeakingFrame())
+    await send(5, BotStoppedSpeakingFrame())
+    await send(6, VADUserStartedSpeakingFrame())
+    await send(7, TranscriptionFrame("No.", "", ""), FrameDirection.UPSTREAM)
+    await send(8, VADUserStoppedSpeakingFrame())
+    await send(9, ask_frame())
+    params = SimpleNamespace(
+        arguments={"language": "es", "request": "No."}, result_callback=AsyncMock()
+    )
+    await tool.handler(params)
+    assert json.loads(brain.ask.call_args.args[0]) == {
+        "earlier_caller_details_never_consent": ["Soy nueva."],
+        "current_request": "No.",
+    }
+    assert not obs.take_local_turns() and s.last_caller_text.text == "No."
+    await obs.close()

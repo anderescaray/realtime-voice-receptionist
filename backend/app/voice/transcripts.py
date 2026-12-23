@@ -26,6 +26,7 @@ class Turn:
     end: float | None = None
     final: float | None = None
     answered: bool = False
+    delegated: bool = False
     pauses: float = 0
     pending: list[tuple[str, float]] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
@@ -46,6 +47,7 @@ class Transcripts(BaseObserver):
         self.session = session
         self.open_segments: list[Turn] = []
         self.tracker = redflags.RedFlagTracker()
+        self._local: list[tuple[Turn, str]] = []
         self.turn = Turn()
         self.audio: list[tuple[float, float | None]] = []
         self.agent: list[tuple[float, str]] = []
@@ -109,6 +111,7 @@ class Transcripts(BaseObserver):
         elif isinstance(frame, FunctionCallsStartedFrame):
             for call in frame.function_calls:
                 if call.function_name == "ask_clinic":
+                    self.turn.delegated = True
                     if self.turn.end is not None or self.turn.start is None:
                         await self.emit_fragments(self.turn)
                     self.turn.pending.append((call.tool_call_id, now))
@@ -116,6 +119,12 @@ class Transcripts(BaseObserver):
                         self.flush_requests(self.turn)
                         if self.turn.start is None:
                             self.turn = Turn()
+
+    def take_local_turns(self) -> list[str]:
+        """Only completed voice-only exchanges, never the active reply."""
+        prior = [text for turn, text in self._local if turn.answered and not turn.delegated]
+        self._local.clear()
+        return prior
 
     def continues_sentence(self, start: float) -> bool:
         # Gemini can deliver one final covering several Silero speech bursts.
@@ -212,6 +221,8 @@ class Transcripts(BaseObserver):
         if is_echo(text, turn.start, now, self.audio, [*self.agent, (now, live)]):
             fields["echo"] = True
         self.session.log("transcript", role="caller", text=text, **fields)
+        if self.session.voice == "gemini" and not fields.get("echo") and not turn.delegated:
+            self._local.append((turn, text))
         if turn.pending:
             self.flush_requests(turn)
             if turn.start is None:

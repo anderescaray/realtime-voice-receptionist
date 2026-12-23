@@ -8,6 +8,7 @@ from typing import Protocol
 from anthropic import AsyncAnthropic
 
 from app import config, tools
+from app.confirmation import Readback, receipt
 from app.session import CallSession
 
 
@@ -27,7 +28,7 @@ class AnthropicBrain:
         reply = await self.client.messages.create(
             model=config.ANTHROPIC_MODEL,
             max_tokens=1024,
-            system=system,
+            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             messages=messages,
             tool_choice=tool_choice,
             tools=[
@@ -51,6 +52,7 @@ class Brain:
         self.llm = llm
         self.history: list[dict] = []
         self._lock = asyncio.Lock()
+        self._readback: Readback | None = None
 
     async def ask(self, request: str, language: str) -> dict:
         start = self.session.elapsed()
@@ -71,6 +73,7 @@ class Brain:
         specs = tools.tools_for_session(self.session)
         messages = [*self.history, {"role": "user", "content": request}]
         remaining = 6
+        staged_here = False
         phrase = None
         while True:
             reply = await self.llm.reply(
@@ -116,16 +119,43 @@ class Brain:
                     "content": "Request interrupted. Check completed tool results before retrying.",
                 },
             ]
+            direct = None
             for call, entry in zip(calls, results, strict=True):
                 if remaining:
                     remaining -= 1
+                    if staged_here and call["name"] == "confirm_pending":
+                        entry["content"] = "Read the pending change and wait for a new caller turn."
+                        continue
                     result = await tools.call_tool(
                         self.session, call["name"], call["input"], tool_call_id=call["id"]
                     )
                     if result.get("emergency_phrase_played"):
                         phrase = "emergency"
+                    if result.get("ok"):
+                        name = call["name"]
+                        if name in ("register_patient", "book", "move", "cancel"):
+                            staged_here = True
+                        if len(calls) == 1 and not phrase:
+                            direct = self._spoken_result(name, result)
                     content = json.dumps(result, ensure_ascii=False)
                 else:
                     content = "Tool limit reached. Answer now."
                 entry["content"] = content
                 entry.pop("is_error")
+
+            if direct:
+                self.history = [*messages, {"role": "assistant", "content": direct}]
+                return {"say": direct, "phrase": None}
+
+    def _spoken_result(self, name: str, result: dict) -> str | None:
+        """Only terminal, successful actions can skip the next inference."""
+        if name == "confirm_pending":
+            self._readback = None
+            return receipt(result["change"], self.session.language)
+        if name in ("book", "move", "cancel"):
+            current = Readback.staged(self.session, result)
+            if current is not None:
+                question = current.question(self._readback, self.session)
+                self._readback = current
+                return question
+        return None

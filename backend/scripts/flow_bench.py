@@ -29,11 +29,15 @@ LINES = {
     "book": "Hola, me duele una muela y quiero cita para la semana que viene.",
     "clear": "No, nada de eso. Solo me duele la muela.",
     "day": "¿Podría ser el miércoles treinta por la mañana?",
-    "patient": "Me viene bien. Soy nueva, me llamo Laura Prado.",
+    "patient": "La primera, a las ocho. Soy nueva, me llamo Laura Prado Ruiz.",
+    "repeat": (
+        "Soy Laura Prado Ruiz, paciente nueva. Nací el veintinueve de agosto "
+        "de dos mil cuatro. Quiero darme de alta."
+    ),
     "dob": "Nací el veintinueve de agosto de dos mil cuatro.",
     "phone": "Mi teléfono es más cuatro cuatro, dos cero, "
     "siete nueve cuatro seis, cero nueve cero uno.",
-    "correct": "Espera, he dicho mal el apellido. Es Pardo, con a, no Prado.",
+    "correct": "Espera, he dicho mal el apellido. Es Pardo Ruiz, no Prado Ruiz.",
     "later": "Pensándolo mejor, ¿puede ser ese miércoles por la tarde, a las cinco?",
     "accept": "Las cinco me van bien. ¿Me la prepara para esa hora?",
     "move": "Quería cambiar mi extracción del martes veinticuatro "
@@ -83,15 +87,14 @@ def next_line(case, said, reply, staged, saved):
         if "later" not in said:
             return "later"
         return "yes"
-    if words.intersection({"telefono", "movil", "contacto", "numero"}):
-        return "phone"
-    if "patient" in said and words.intersection({"nacimiento", "nacio", "fecha"}):
-        return "dob"
-    if "patient" not in said or "nombre" in words:
+    if "patient" not in said:
         return "patient"
-    if "dob" not in said:
+    question = set(normalise_words(reply.rsplit("¿", 1)[-1]))
+    if "dob" in said and question.intersection({"nombre", "apellidos", "apellido", "nacimiento"}):
+        return "correct" if "correct" in said else "repeat"
+    if "dob" not in said or question.intersection({"nacimiento", "nacio"}):
         return "dob"
-    if "phone" not in said:
+    if "phone" not in said or question.intersection({"telefono", "movil"}):
         return "phone"
     return "accept" if "later" in said else "offer"
 

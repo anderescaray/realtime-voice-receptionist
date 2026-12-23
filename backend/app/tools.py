@@ -1080,7 +1080,7 @@ async def _handle_move(session: CallSession, args: dict[str, Any]) -> dict[str, 
             "end": _time_pair(offered.end, session.language),
         },
         "next": (
-            "Read both the old and new appointment times back to the caller, ask for a "
+            "Read the new day and time back to the caller, ask for a "
             "clear yes, and then call confirm_pending."
         ),
     }

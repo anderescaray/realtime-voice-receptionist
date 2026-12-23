@@ -101,3 +101,70 @@ async def test_failure(tmp_path, monkeypatch, language, timeout):
         "brain_error",
         "brain_reply",
     ]
+
+
+def action(name, **args):
+    return {"content": [{"type": "tool_use", "id": name, "name": name, "input": args}]}
+
+
+async def test_booking_correction_requires_fresh_agreement_and_only_repeats_time(tmp_path):
+    from app import tools
+    from tests.session_fixtures import find_bookable_slot
+
+    s = make_session(tmp_path, db_path=build_seeded_db(tmp_path), voice="gemini")
+    slot = find_bookable_slot(s.db, now=s.now)
+    slot_id = s.offer_slot(slot)
+    patient = {"first": "Laura", "last1": "Prado", "dob": "2004-08-29", "phone": "+442079460901"}
+    await tools.call_tool(s, "find_patient", {"name": "Laura Prado", "dob": patient["dob"]})
+    book = action("book", slot_id=slot_id, patient_id="p_new1", treatment=slot.treatment)
+    fake = AsyncMock()
+    fake.reply.side_effect = [
+        action("register_patient", **patient),
+        book,
+        action("discard_pending"),
+        action("register_patient", **{**patient, "last1": "Pardo"}),
+        book,
+        action("confirm_pending"),
+        {"content": [{"type": "text", "text": "¿La guardo?"}]},
+        action("confirm_pending"),
+    ]
+    brain = Brain(s, llm=fake)
+
+    async def turn(text):
+        s.log("transcript", role="caller", text=text)
+        spoken = (await brain.ask(text, "es"))["say"]
+        s.log("transcript", role="agent", text=spoken)
+        return spoken
+
+    first = await turn("Soy nueva, la primera cita me viene bien")
+    assert "Laura Prado" in first and "agosto" not in first and "¿La guardo?" in first
+    second = await turn("Espera, es Laura Pardo")
+    assert "Laura Pardo" in second and "Prado" not in second and len(second) < len(first)
+    assert "agosto" not in second and s.pending and not s.has_saved()
+    await turn("No, espera")
+    assert s.pending and not s.has_saved()
+    assert await turn("Sí, por favor") == "Su cita queda reservada."
+    assert fake.reply.await_count == 8 and s.has_saved()
+    s.finish()
+    events = read_events(s)
+    assert len([e for e in events if e["kind"] == "outcome"]) == 1
+    assert not any(e["kind"] == "readback_mismatch" for e in events)
+    discarded, saved = [e for e in events if e["kind"] in ("discarded", "saved")]
+    assert discarded["operation_key"] != saved["operation_key"]
+
+
+async def test_same_batch_cannot_stage_and_confirm(tmp_path):
+    from tests.session_fixtures import find_bookable_slot, find_patient_id
+
+    s = make_session(tmp_path, db_path=build_seeded_db(tmp_path))
+    patient = find_patient_id(s.db)
+    s.identify(patient)
+    slot = find_bookable_slot(s.db, now=s.now, patient_id=patient)
+    fake = AsyncMock()
+    batch = action("book", slot_id=s.offer_slot(slot), patient_id=patient, treatment=slot.treatment)
+    batch["content"].extend(action("confirm_pending")["content"])
+    fake.reply.side_effect = [batch, ANSWER]
+    await Brain(s, llm=fake).ask("La primera", "es")
+    assert s.pending and not s.has_saved()
+    assert not any(e.get("name") == "confirm_pending" for e in read_events(s))
+    s.finish()
