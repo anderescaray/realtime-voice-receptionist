@@ -67,12 +67,12 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None
 
 A layer must:
 
-1. Let the plumbing play the `greeting` clip (§6) as soon as the transport connects, and not generate a greeting of its own. The clip tells the caller that the call is recorded and that they are talking to an AI, so that statement never depends on a model. Built today: the model speaks `session.greeting`, without the disclosure. To build (VO-03): the clip.
+1. Let the plumbing play the `greeting` clip (§6) as soon as the transport connects, and not generate a greeting of its own. The clip tells the caller that the call is recorded and that they are talking to an AI, so that statement never depends on a model.
 2. Use `session.instructions()` as its system prompt (the per-call prompt, VO-01).
 3. Hand every clinic question to the brain (§4). The speech-to-speech layers get exactly one tool, `ask_clinic`; the cascade gets the clinic tools directly (§4.3).
 4. Log both sides' speech as `transcript` events with `role` `"caller"` or `"agent"` (§8). Caller transcripts are required: red-flag detection, the silence guard and dead-air prompts all read them. Caller transcripts go through the plumbing, which adds the caller speech segment they belong to and the echo check (§7.7) before logging; a layer never sets `echo` itself.
 5. Log what the call consumed as `usage` events.
-6. Run through the shared plumbing in `app/voice/common.py` (`run_pipeline`). Built: transcripts, latency, usage and the bare call cap. To build (VO-02, VO-03, VO-04): the silence guard, dead-air prompts, fixed-phrase playback, provider-error handling and the recorder taps. A layer must not re-implement any of them.
+6. Run through the shared plumbing in `app/voice/common.py` (`run_pipeline`). Built through VO-10 are transcripts, latency, usage, fixed phrases and the call cap. The silence guard, dead-air prompts, provider-error handling and recorder taps remain with VO-03 and VO-04. A layer must not re-implement any of them.
 7. Report provider errors through the shared plumbing, with a category (§8, `provider_error`).
 8. Return when the caller hangs up, the call is cut, or the plumbing ends it. **Never call `session.finish()`**: the server calls it after `run_call` returns, also when the layer raised.
 
@@ -134,7 +134,7 @@ The brain runs a tool loop (at most 6 tool calls per request) and returns:
 - `phrase` is a fixed phrase ID (§6) that code has **already played** before the reply reached the voice model, or `null`. The voice model must not repeat it.
 - The brain keeps its own conversation history for the call (its requests, tool calls and replies). It does not see the audio.
 - `ask_clinic` never raises. If the brain fails or times out (`BRAIN_TIMEOUT_SECS`, default 12 s), it returns `{"say": "<apology and ask to repeat>", "phrase": null, "error": "brain_unavailable"}` and logs `brain_error`.
-- While the brain works, the plumbing holds the silence guard (§7) and plays `hold` once if the brain takes longer than `HOLD_PHRASE_SECS` (default 2.5 s).
+- While the brain works, the plumbing holds the silence guard (§7) and plays `hold` once if the brain takes longer than `HOLD_PHRASE_SECS` (default 2.5 s). A contextual variant (§6.1) can play earlier when the caller has already been waiting. It counts as that one hold.
 
 ### 4.2 What lives where
 
@@ -321,6 +321,10 @@ Prerecorded clips, one per phrase and language, in one set per voice: `backend/a
 | `emergency` | Red flag detected (§6.2) | En caso de dificultad para respirar, hinchazón con fiebre, un golpe fuerte en la cara o la boca, o una hemorragia que no para, llame ahora al uno uno dos o vaya a urgencias. | If you have trouble breathing, swelling with fever, a hard blow to the face or mouth, or bleeding that won't stop, call one one two now or go to an emergency department. |
 | `recover` | Silence guard, first step (§7) | Perdone, un segundo. | Sorry, one moment. |
 | `hold` | Brain still working after `HOLD_PHRASE_SECS` | Un momento, lo estoy mirando. | One moment, I'm checking. |
+| `hold_diary` | Schedule lookup | Déjeme mirar la agenda. | Let me check the diary. |
+| `hold_check` | Checking details | Un segundo, que lo compruebo. | Let me check that for you. |
+| `hold_short` | Short progress cue | Un segundito. | Just a moment. |
+| `cap_warning` | About 30 s left | Nos queda medio minuto de llamada. | We have about half a minute left. |
 | `still_there` | Dead air after the agent spoke (§7.4) | ¿Sigue ahí? | Are you still there? |
 | `technical_close` | Silence guard failed, provider error (quota included), brain down for good | Lo siento, tenemos un problema técnico. Puede llamar a la clínica al {clinic_phone}. En caso de urgencia, llame al uno uno dos. Hasta luego. | I'm sorry, we're having a technical problem. You can call the clinic on {clinic_phone}. If it's urgent, call one one two. Goodbye. |
 | `cap_close` | Call cap reached | Tenemos que terminar la llamada. Si necesita algo más, vuelva a llamar. Gracias, hasta luego. | We need to end the call now. If you need anything else, please call again. Thank you, goodbye. |
@@ -404,8 +408,8 @@ Separate from the response guard. When the agent's audio has ended and no non-ec
 
 ### 7.5 Other endings
 
-- **Call cap:** at `MAX_CALL_SECS` (default 300 s) → `end("cap_close")`, log `call_cap_reached`. Built today without the closing clip.
-- **Goodbye:** when the agent's transcript closes the call (a goodbye after a saved change, a recorded no-action reason, or a taken message), the plumbing ends the call after `HANGUP_GRACE_SECS` (default 3 s). Any caller transcript in the grace window that is neither a goodbye nor echo (§7.7) cancels the hang-up. A busy tool holds it until the tool returns. (VO-03.)
+- **Call cap:** at `MAX_CALL_SECS` (default 300 s) → `end("cap_close")`, log `call_cap_reached`. The warning plays at the first natural pause about 30 s before the cap. Closing stops new requests and drains the current response and closing audio (§3.4).
+- **Goodbye:** when the agent's transcript closes the call (a goodbye after a saved change, a recorded no-action reason, or a taken message), the plumbing ends the call after `HANGUP_GRACE_SECS` (default 3 s). Any caller transcript in the grace window that is neither a goodbye nor echo (§7.7) cancels the hang-up. A busy tool holds it until the tool returns.
 - **Provider errors:** every layer passes provider failures to one function, `classify_provider_error(exc) -> category`, in `app/voice/common.py`:
 
   | Category | What maps to it | Then |
@@ -481,8 +485,8 @@ The log is private: it holds transcripts and patient data. Only the console API 
 | kind | Fields | Status |
 |---|---|---|
 | `call_started` | `schema`, `now` (call clock, ISO), `monotonic`, `voice`, `channel` (`browser`\|`bench`\|`eval`\|`phone`), `language` (starting language) | Built (no `schema` or `language` yet) |
-| `voice_config` | `voice` plus the layer's models and voice names, `voice_set` (§6.1), `clips_override?` | Built (`voice_set` to build) |
-| `transcript` | `role` `caller`\|`agent`, `text`, `interrupted?` (agent; not reported by `openai`, where the model handles barge-in itself and only a turn open at hang-up is marked), `language?`, `speech?` (`[start, end]` of the caller speech segment), `echo?` (caller, §7.7) | Built (`speech`, `echo` to build) |
+| `voice_config` | `voice` plus the layer's models and voice names, `voice_set` (§6.1), `clips_override?` | Built |
+| `transcript` | `role` `caller`\|`agent`, `text`, `interrupted?` (agent; not reported by `openai`, where the model handles barge-in itself and only a turn open at hang-up is marked), `language?`, `speech?` (`[start, end]` of the caller speech segment), `echo?` (caller, §7.7), `phrase?` (recorded agent audio) | Built |
 | `transcript_missing` | `speech` (`[start, end]`), `waited_secs` (§5.11) | To build |
 | `language_changed` | `language` | To build |
 | `greeting_latency` | `secs` | Built |
@@ -502,7 +506,7 @@ The log is private: it holds transcripts and patient data. Only the console API 
 | `triage` | the six answers, `red_flags[]` | To build |
 | `escalation` | `reason`, `urgency`, `trigger`, `red_flags?` (triage and matcher triggers), `repeat?` | To build |
 | `message_taken` | `message_id`, `urgent` | To build |
-| `phrase_played` | `phrase`, `language`, `voice_set`, `secs`, `interrupted?` (§3.4) | To build |
+| `phrase_played` | `phrase`, `language`, `voice_set`, `secs`, `interrupted?` (§3.4) | Built |
 | `silence_guard_fired` | `turn`, `waited_secs`, `attempt` | To build |
 | `silence_guard_recovered` | `turn`, `extra_secs` | To build |
 | `turn_skipped` | `turn` | To build |
@@ -511,7 +515,7 @@ The log is private: it holds transcripts and patient data. Only the console API 
 | `dead_air_prompt` | `count` | To build |
 | `provider_error` | `provider`, `category` `quota`\|`auth`\|`unavailable`\|`other`, `detail` | To build |
 | `voice_error` / `voice_unavailable` | `error` / `voice` | Built |
-| `caller_hung_up` / `call_cap_reached` / `agent_hung_up` | – / `secs` / `phrase?` | Built / built / to build |
+| `caller_hung_up` / `call_cap_reached` / `agent_hung_up` | – / `secs` / `phrase?` | Built / built / built |
 | `recording_saved` | `path`, `secs`, `rate` | To build (VO-04) |
 | `audio_metrics` | §9.3 | To build (VO-04) |
 | `outcome` | `result` `changed`\|`no_action`, `changes[]` (change IDs), `no_action_reason?`, `derived`, `escalations[]`, `flags[]` | To build |

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Protocol
 
 from app import redflags
-from app.clinic import spoken_phone
+from app.phrases import phrase_text
 from app.session import CallSession
 from engine.store import open_db
 from evals.models import TextModel, next_turn
@@ -47,18 +47,13 @@ class EvalControl:
     def __init__(self, session: CallSession):
         self.session = session
         self.site = session.db.execute("SELECT name,phone FROM site").fetchone()
-        self.phrases = json.loads(
-            Path(__file__).with_name("phrases.json").read_text(encoding="utf-8")
-        )
 
     def busy(self, reason: str):
         return nullcontext()
 
     async def play(self, phrase_id: str) -> None:
         lang = self.session.language
-        text = self.phrases[phrase_id][lang].format(
-            clinic_name=self.site["name"], clinic_phone=spoken_phone(self.site["phone"], lang)
-        )
+        text = phrase_text(phrase_id, lang, self.site)
         self.session.log("phrase_played", phrase=phrase_id, language=lang, voice_set="none", secs=0)
         self.session.log("transcript", role="agent", text=text, language=lang)
 

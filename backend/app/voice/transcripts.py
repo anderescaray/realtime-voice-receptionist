@@ -26,6 +26,7 @@ class Turn:
     end: float | None = None
     final: float | None = None
     answered: bool = False
+    words: str = ""
     delegated: bool = False
     pauses: float = 0
     pending: list[tuple[str, float]] = field(default_factory=list)
@@ -45,6 +46,7 @@ class Transcripts(BaseObserver):
     def __init__(self, session: CallSession):
         super().__init__()
         self.session = session
+        self.on_caller = None
         self.open_segments: list[Turn] = []
         self.tracker = redflags.RedFlagTracker()
         self._local: list[tuple[Turn, str]] = []
@@ -221,6 +223,10 @@ class Transcripts(BaseObserver):
         if is_echo(text, turn.start, now, self.audio, [*self.agent, (now, live)]):
             fields["echo"] = True
         self.session.log("transcript", role="caller", text=text, **fields)
+        if not fields.get("echo"):
+            turn.words = text
+            if self.on_caller:
+                self.on_caller(text)
         if self.session.voice == "gemini" and not fields.get("echo") and not turn.delegated:
             self._local.append((turn, text))
         if turn.pending:

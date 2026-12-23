@@ -15,33 +15,26 @@ Clinic questions go through ask_clinic to a separate text brain.
 """
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.pipeline.worker import PipelineParams
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
-from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService
+from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService, GeminiVADParams
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport
 
-from app import config, prompt
+from app import config
 from app.brain import Brain
 from app.session import CallSession
-from app.voice.common import UsageLogger, ask_clinic_tool, run_pipeline
+from app.voice.clips import active_set
+from app.voice.common import UsageLogger, ask_clinic_tool, control_for, run_pipeline
+from app.voice.playout import ModelPlayout
 
 # Gemini Live takes 16 kHz audio in and speaks at 24 kHz.
 IN_RATE, OUT_RATE = 16_000, 24_000
-
-
-def greeting_cue(greeting: str) -> str:
-    """The first user turn: the model has nothing to answer yet, so it is told to greet."""
-    return (
-        "La llamada acaba de conectar y el paciente todavía no ha dicho nada. "
-        f"Salúdale diciendo exactamente esto y espera su respuesta: «{greeting}»"
-    )
 
 
 def make_llm(session: CallSession) -> GeminiLiveLLMService:
@@ -49,11 +42,13 @@ def make_llm(session: CallSession) -> GeminiLiveLLMService:
         raise RuntimeError("VOICE=gemini needs GOOGLE_API_KEY in .env")
     return GeminiLiveLLMService(
         api_key=config.GOOGLE_API_KEY,
+        inference_on_context_initialization=False,
         tools=[ask_clinic_tool(session, Brain(session))],
         settings=GeminiLiveLLMService.Settings(
             model=f"models/{config.GEMINI_MODEL}",
             voice=config.GEMINI_VOICE,
             language=Language.ES,
+            vad=GeminiVADParams(silence_duration_ms=360),
             system_instruction=session.instructions(),
         ),
     )
@@ -63,14 +58,13 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
     session.log(
         "voice_config",
         voice="gemini",
-        voice_set=f"gemini-{config.GEMINI_VOICE}".lower(),
+        voice_set=active_set(session.voice),
+        clips_override=config.CLIPS_VOICE_SET or None,
         s2s=config.GEMINI_MODEL,
         s2s_voice=config.GEMINI_VOICE,
     )
     llm = make_llm(session)
     context = LLMContext()
-    if not prompt.GREETING_CLIP_ENABLED:
-        context.add_message({"role": "user", "content": greeting_cue(session.greeting)})
     aggregators = LLMContextAggregatorPair(
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())
     )
@@ -79,20 +73,17 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
             transport.input(),
             aggregators.user(),
             llm,
+            ModelPlayout(control_for(session)),
             transport.output(),
             aggregators.assistant(),
         ]
     )
-
-    async def greet(worker: PipelineWorker) -> None:
-        await worker.queue_frame(LLMRunFrame())
 
     await run_pipeline(
         transport,
         session,
         pipeline,
         aggregators,
-        greet=greet,
         usage=UsageLogger(session, service="s2s", model=config.GEMINI_MODEL),
         params=PipelineParams(audio_in_sample_rate=IN_RATE, audio_out_sample_rate=OUT_RATE),
     )

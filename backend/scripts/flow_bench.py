@@ -26,6 +26,8 @@ ROOT = config.ROOT / "data" / "flow"
 # The caller can give several details at once, but only accepts after the
 # correction and the change of time. These are synthetic patients.
 LINES = {
+    "hola": "Hola.",
+    "audio": "¿Me oye bien?",
     "book": "Hola, me duele una muela y quiero cita para la semana que viene.",
     "clear": "No, nada de eso. Solo me duele la muela.",
     "day": "¿Podría ser el miércoles treinta por la mañana?",
@@ -52,10 +54,12 @@ LINES = {
     "yes": "Sí, por favor, confirmo.",
     "bye": "Nada más, muchas gracias. Hasta luego.",
 }
-DATES = {"book": "2026-12-23", "move": "2026-11-16", "cancel": "2026-11-24"}
+DATES = {"book": "2026-12-23", "move": "2026-11-16", "cancel": "2026-11-24", "audio": "2026-12-23"}
 
 
 def next_line(case, said, reply, staged, saved):
+    if case == "audio" and said:
+        return None
     if not said:
         return case
     if saved:
@@ -180,6 +184,10 @@ async def call(case, lines, limit, db):
     try:
         await pc.setRemoteDescription(RTCSessionDescription(answer["sdp"], answer["type"]))
         await asyncio.wait_for(ear.onset.wait(), 20)
+        if case == "audio":
+            # A greeting overlap is deliberate. Keep it separate from timed answers.
+            await asyncio.sleep(0.8)
+            await asyncio.wait_for(mic.say(lines["em_alex", LINES["hola"]]), 5)
         await ear.answer_finished()
         reply = ""
         while len(said) < 18 and not worker.done():
@@ -213,6 +221,8 @@ async def call(case, lines, limit, db):
             print(case, line, round(first, 2) if first is not None else "-", reply, flush=True)
             if not reply:
                 break
+        if case == "audio" and config.MAX_CALL_SECS <= 60:
+            await asyncio.wait_for(asyncio.shield(worker), config.MAX_CALL_SECS + 20)
     finally:
         guard.cancel()
         await pc.close()
@@ -229,6 +239,11 @@ async def call(case, lines, limit, db):
         f"longest silence {max(silence, default=0):.2f}s, saved {saved}, "
         f"${cost.usd:.5f}/call ${cost.usd_per_min:.5f}/min"
     )
+    if case == "audio":
+        print(
+            "Played",
+            [(e["phrase"], e.get("interrupted")) for e in log if e["kind"] == "phrase_played"],
+        )
     print(summarise(heard).format("heard"))
     print(summarise(useful).format("estimated content"))
     return cost.usd
@@ -237,14 +252,17 @@ async def call(case, lines, limit, db):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-usd", type=float, required=True)
-    parser.add_argument("--cases", nargs="+", choices=DATES, default=list(DATES))
+    parser.add_argument("--cases", nargs="+", choices=DATES, default=["book", "move", "cancel"])
     args = parser.parse_args()
     if (
         not math.isfinite(args.max_usd)
         or args.max_usd <= 0
-        or config.VOICE not in ("gemini", "cascade")
+        or config.VOICE not in ("gemini", "cascade", "openai")
+        or (config.VOICE == "openai" and args.cases != ["audio"])
     ):
-        parser.error("Choose gemini or cascade and a positive finite budget")
+        parser.error(
+            "Choose gemini or cascade (openai for audio only) and a positive finite budget"
+        )
     logger.remove()
     logger.add(lambda m: print(m, end=""), level="ERROR")
     lines = voice_lines([list(LINES.values())], ["em_alex"])

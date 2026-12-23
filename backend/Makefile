@@ -1,7 +1,10 @@
-.PHONY: run test lint verify costs seed console
+.PHONY: run test lint verify costs seed console clips
 
 run:     ## start the call server on :7860
-	uv run python -m app.server
+	CLIPS_VOICE_SET=$${CLIPS_VOICE_SET-kokoro-ef_dora} uv run python -m app.server
+
+clips:   ## rebuild the local set after make seed
+	uv run python -m scripts.clips $(if $(VOICE_SET),--voice-set $(VOICE_SET),)
 
 console: ## start the private console API on 127.0.0.1:7861
 	uv run python -m app.console_api

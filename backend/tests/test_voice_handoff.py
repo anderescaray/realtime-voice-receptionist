@@ -51,7 +51,7 @@ async def test_gemini(monkeypatch, tmp_path):
     )
     callback.assert_awaited_once_with(result)
     assert not session.control.is_busy
-    with pytest.raises(NotImplementedError, match="phrase playback not available yet"):
+    with pytest.raises(RuntimeError, match="not connected"):
         await session.control.play("emergency")
 
 
@@ -458,7 +458,7 @@ async def test_hangup_drains_shielded_brain_before_finish(tmp_path, monkeypatch)
     runner.run.side_effect = run
     monkeypatch.setattr(common, "WorkerRunner", Mock(return_value=runner))
     monkeypatch.setattr(common, "PipelineWorker", Mock(return_value=worker))
-    await common.run_pipeline(transport, session, Mock(), Mock(), greet=AsyncMock(), usage=Mock())
+    await common.run_pipeline(transport, session, Mock(), Mock(), usage=Mock())
     assert read_events(session)[-1]["kind"] == "brain_reply"
     session.finish()
     await asyncio.sleep(0)

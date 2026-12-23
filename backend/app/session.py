@@ -22,6 +22,7 @@ from typing import Any, Protocol
 
 from app import clinic, config, prompt
 from app.negatives import find_negative
+from app.phrases import phrase_text
 from app.readback import check_readback
 from app.spoken import iso, spoken_datetime
 from engine.slots import MADRID, Slot, SlotSearchError, check_slot
@@ -37,7 +38,7 @@ from engine.store import (
     save,
 )
 
-GREETING_ES = "Hola, gracias por llamar a la clínica dental. ¿En qué le puedo ayudar?"
+GREETING_ES = phrase_text("greeting", "es")
 
 VALID_LANGUAGES: tuple[str, str] = ("es", "en")
 PROVISIONAL_PATIENT_ID = "p_new1"
@@ -329,6 +330,7 @@ class CallSession:
             now=call_now,
             log_path=calls_dir_path / f"{call_id}.jsonl",
             language=lang,
+            greeting=phrase_text("greeting", lang),
             voice=info.get("voice", config.VOICE),
             control=control,
             settings=resolved_settings,
@@ -993,6 +995,11 @@ class CallSession:
     def has_noted(self, evidence: str) -> bool:
         """True if `note(evidence)` was called in this call."""
         return evidence in self._evidence
+
+    def can_say_goodbye(self) -> bool:
+        return self.pending is None and bool(
+            self.has_saved() or self._message_taken or self._no_action_reason
+        )
 
     def has_saved(self) -> bool:
         """True if at least one change was saved in this call."""

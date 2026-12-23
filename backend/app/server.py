@@ -44,6 +44,10 @@ TASKS: set[asyncio.Task] = set()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     voice.load(config.VOICE)
+    if config.VOICE != "none":
+        from app.voice import clips
+
+        clips.load(clips.active_set(config.VOICE))
     if config.VOICE == "cascade":
         from app.voice import cascade
 
