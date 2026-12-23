@@ -49,6 +49,23 @@ const es = {
   callElapsed: "Tiempo",
   callTapToHear: "Pulsa para oír al recepcionista",
   clinicName: "Clínica Dental Los Tilos · Madrid",
+  navCalendar: "Agenda",
+  calendarTitle: "Agenda de la semana",
+  calendarPractitioner: "Profesional",
+  calendarAll: "Todos",
+  calendarPrevious: "Semana anterior",
+  calendarThisWeek: "Esta semana",
+  calendarNext: "Semana siguiente",
+  calendarLoading: "Cargando la agenda…",
+  calendarError:
+    "No se pudo cargar la agenda. Comprueba que la API de la consola está en marcha (make console) y pulsa Esta semana.",
+  calendarByAgent: "Citas creadas por el agente",
+  calendarAgent: "Agente",
+  calendarUrgent: "Urgente",
+  calendarClosed: "Cerrado",
+  calendarAnnualLeave: "Vacaciones",
+  calendarSickLeave: "Baja",
+  calendarTraining: "Formación",
 } as const;
 
 const en: { [K in keyof typeof es]: string } = {
@@ -98,6 +115,23 @@ const en: { [K in keyof typeof es]: string } = {
   callSpeakingAgent: "Receptionist",
   callElapsed: "Elapsed",
   clinicName: "Clínica Dental Los Tilos · Madrid",
+  navCalendar: "Diary",
+  calendarTitle: "Week diary",
+  calendarPractitioner: "Practitioner",
+  calendarAll: "All",
+  calendarPrevious: "Previous week",
+  calendarThisWeek: "This week",
+  calendarNext: "Next week",
+  calendarLoading: "Loading the diary…",
+  calendarError:
+    "The diary could not be loaded. Check that the console API is running (make console) and press This week.",
+  calendarByAgent: "Appointments made by the agent",
+  calendarAgent: "Agent",
+  calendarUrgent: "Urgent",
+  calendarClosed: "Closed",
+  calendarAnnualLeave: "Annual leave",
+  calendarSickLeave: "Sick leave",
+  calendarTraining: "Training",
 };
 
 export type MessageKey = keyof typeof es;
