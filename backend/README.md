@@ -52,6 +52,19 @@ works with every `VOICE=`, and saves each call as a stereo WAV under
 agent on the right, on one timeline as the caller heard it, so gaps and overlaps are
 audible.
 
+## See the week's diary
+
+The staff console is private: its API listens on `127.0.0.1:7861` only, and public
+frontend builds leave the diary page out. With the diary seeded for this week:
+
+```bash
+make console                        # in one terminal
+cd ../frontend && pnpm dev          # in another; open http://localhost:5173/#/calendar
+```
+
+It shows each practitioner's booked appointments, with those the agent created
+highlighted. An existing appointment that the agent moved is not highlighted.
+
 ## Red-flag matcher
 
 `app/redflags.py` checks every final caller transcript for the four red flags of
