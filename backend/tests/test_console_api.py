@@ -730,3 +730,71 @@ def test_unanswered_comes_only_from_the_recorder(
     (calls / "c2c2c2c2c2c2.jsonl").unlink()
     pooled = client.get("/api/overview").json()["latency"]
     assert pooled["unanswered"] == 1
+
+
+def test_week_groups_the_days_around_the_date(
+    client: TestClient, dirs: tuple[Path, Path, Path]
+) -> None:
+    fx.make_db(dirs[2])
+    # Sunday 25 October 2026 is also the day the clocks go back.
+    week = client.get("/api/appointments/week", params={"date": "2026-10-25"}).json()
+    assert [d["date"] for d in week["days"]][::6] == ["2026-10-19", "2026-10-25"]
+    assert [a["appointment_id"] for a in week["appointments"]] == ["appt-booked", "appt-urgent"]
+    assert week["appointments"][0]["created_by_call"] == "aabbccddeeff"
+    assert week["appointments"][0]["start_local"] == "2026-10-25T09:00:00+01:00"
+    assert week["appointments"][1]["same_day_urgent"] is True
+    assert [a["practitioner_id"] for a in week["absences"]] == ["prac-sofia"]
+    assert len(week["practitioners"]) == 2
+
+    following = client.get("/api/appointments/week", params={"date": "2026-10-28"}).json()
+    assert [a["appointment_id"] for a in following["appointments"]] == ["appt-cancel"]
+    assert following["appointments"][0]["status"] == "cancelled"
+    assert following["absences"] == []
+
+
+def test_week_includes_local_sunday_night_only(
+    client: TestClient, dirs: tuple[Path, Path, Path]
+) -> None:
+    fx.make_db(dirs[2])
+    with sqlite3.connect(dirs[2]) as conn:
+        # 23:30 on Sunday in Madrid (winter), then 00:30 on Monday.
+        for appt, start, end in (
+            ("late", "2026-10-25T22:30:00Z", "2026-10-25T22:45:00Z"),
+            ("next", "2026-10-25T23:30:00Z", "2026-10-25T23:45:00Z"),
+        ):
+            conn.execute(
+                "INSERT INTO appointments VALUES "
+                "(?, 'pat-003', 'prac-sofia', 'tx-check', ?, ?, 'booked', 0, NULL)",
+                (appt, start, end),
+            )
+    ids = [
+        a["appointment_id"]
+        for a in client.get("/api/appointments/week?date=2026-10-20").json()["appointments"]
+    ]
+    assert "late" in ids and "next" not in ids
+
+
+def test_week_closures_and_partial_absences(
+    client: TestClient, dirs: tuple[Path, Path, Path]
+) -> None:
+    fx.make_db(dirs[2])
+    with sqlite3.connect(dirs[2]) as conn:
+        conn.execute(
+            "INSERT INTO absences VALUES "
+            "('prac-elena', '2026-12-22', '2026-12-22', 'training', '09:00', '11:00')"
+        )
+    week = client.get("/api/appointments/week", params={"date": "2026-12-21"}).json()
+    assert {d["date"]: d["closure"] for d in week["days"] if d["closure"]} == {
+        "2026-12-24": "Nochebuena"
+    }
+    assert week["absences"][0]["start_local"] == "09:00"
+    assert week["appointments"] == []
+
+
+def test_week_default_and_errors(client: TestClient, dirs: tuple[Path, Path, Path]) -> None:
+    assert client.get("/api/appointments/week").status_code == 503
+    fx.make_db(dirs[2])
+    week = client.get("/api/appointments/week").json()
+    assert week["today"] in [d["date"] for d in week["days"]]
+    for bad in ("not-a-date", "", "0001-01-01", "9999-12-31"):
+        assert client.get("/api/appointments/week", params={"date": bad}).status_code == 422
