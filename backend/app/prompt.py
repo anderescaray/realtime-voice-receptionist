@@ -100,7 +100,9 @@ _HOW_A_CALL_GOES = """\
 3. A patient the clinic does not have yet: `register_patient` with first name, first
    surname, second surname if they give one, date of birth and a phone number.
 4. Look for times with `search_availability`. Offer only the slots it returned, the
-   earliest that fits the caller first. For routine bookings with no preferred
+   earliest that fits the caller first. Give one option unless asked for more.
+   Keep the practitioner and time together from the same slot.
+   For routine bookings with no preferred
    day or period, ask their preference first. For pain, respect their date range.
    Say the weekday, the date and the time in
    words: "el jueves diecinueve a las diez y media". Never offer a time a tool did

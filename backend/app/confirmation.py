@@ -11,22 +11,40 @@ from app.session import CallSession
 from app.spoken import spoken_time
 
 
-def checked_offer(say: str, slots: list[dict], language: str) -> str:
-    """Catch a single proposed time that isn't a start in this search.
-
-    Rebuild the offer from a real result. The caller still has to choose it
-    and then separately confirm the staged appointment.
-    """
-    if not slots or sum(isinstance(m, TimeMention) for m in find_mentions(say)) != 1:
-        return say
-    # Leave explanations about unavailable times, refusals and medical
-    # referrals intact. This check is for affirmative single-slot offers.
-    if re.search(r"\b(no|sin|urgencias|112|cannot|unavailable|sorry|can't)\b", say, re.I):
-        return say
-    if any(
-        check_readback(datetime.fromisoformat(slot["start"]["iso"]), [say]) is None
+def _option_matches(option: str, slots: list[dict]) -> bool:
+    # Only interpret one start per alternative. A move can also name an
+    # existing visit, which is not part of this availability result.
+    if sum(isinstance(m, TimeMention) for m in find_mentions(option)) != 1:
+        return True
+    words = " " + " ".join(normalise_words(option)) + " "
+    named = set()
+    for slot in slots:
+        name = slot["practitioner_name"]
+        tokens = normalise_words(name)
+        if tokens and tokens[0] in {"dr", "dra", "doctor", "doctora"}:
+            tokens = tokens[1:]
+        # Use pairs so a first name alone cannot bind a time to a person.
+        if any(f" {a} {b} " in words for a, b in zip(tokens, tokens[1:], strict=False)):
+            named.add(name)
+    return any(
+        (not named or slot["practitioner_name"] in named)
+        and check_readback(datetime.fromisoformat(slot["start"]["iso"]), [option]) is None
         for slot in slots
+    )
+
+
+def checked_offer(say: str, slots: list[dict], language: str) -> str:
+    """Rebuild a mismatched offer from a real slot. The caller still has to
+    choose it and then separately confirm the staged appointment.
+    """
+    # Leave explanations about unavailable times, refusals and medical
+    # referrals intact. Check affirmative alternatives independently.
+    if not slots or re.search(
+        r"\b(no|sin|urgencias|112|cannot|unavailable|sorry|can't)\b", say, re.I
     ):
+        return say
+    options = re.split(r"\s+(?:o|or)\s+", say, flags=re.I)
+    if all(_option_matches(option, slots) for option in options):
         return say
     first = slots[0]
     when, doctor = first["start"]["spoken"], first["practitioner_name"]

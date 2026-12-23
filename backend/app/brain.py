@@ -197,10 +197,15 @@ class Brain:
                         and self.session.pending
                         and self.session.pending.kind == "cancel"
                     ):
+                        # Follow a spoken switch immediately, even when the
+                        # language tag still describes the start of the turn.
+                        english = self.session.language == "en"
+                        if switch:
+                            english = switch[2].lower() in {"english", "inglés"}
                         direct = (
-                            "Solo necesito un sí o un no. ¿La cancelo?"
-                            if self.session.language == "es"
-                            else "Just yes or no, please. Shall I cancel it?"
+                            "Shall I cancel it? Please say just yes or no."
+                            if english
+                            else "¿La cancelo? Dígame solo sí o no, por favor."
                         )
                     if result.get("emergency_phrase_played"):
                         phrase = "emergency"

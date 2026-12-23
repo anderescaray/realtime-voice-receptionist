@@ -181,7 +181,8 @@ async def test_same_batch_cannot_stage_and_confirm(tmp_path):
     s.finish()
 
 
-async def test_cancel_refusal_reasks_once_then_requires_new_yes(tmp_path):
+@pytest.mark.parametrize("switch", [True, False])
+async def test_cancel_refusal_reasks_once_then_requires_new_yes(tmp_path, switch):
     from app import tools
     from tests.session_fixtures import find_future_appointment
 
@@ -199,8 +200,13 @@ async def test_cancel_refusal_reasks_once_then_requires_new_yes(tmp_path):
     first = await brain.ask("Please cancel it.", "en")
     s.log("transcript", role="agent", text=first["say"])
     assert "cancel" in first["say"] and not s.has_saved()
-    s.log("transcript", role="caller", text="Yes, cancel that one")
-    again = await brain.ask("Yes, cancel that one", "en")
+    text = "Yes, cancel that one"
+    if switch:
+        s.set_language("es")
+        text = "Sí, cancele esa. ¿Podemos hablar en inglés, please?"
+    s.log("transcript", role="caller", text=text)
+    again = await brain.ask(text, s.language)
+    s.set_language("en")
     assert "yes or no" in again["say"] and not s.has_saved()
     s.log("transcript", role="caller", text="Yes, please")
     await brain.ask("Yes, please", "en")
@@ -271,3 +277,26 @@ async def test_brain_shows_only_starts_to_the_model_but_logs_full_slots(tmp_path
     assert all("end" not in slot for slot in presented)
     assert [a["start"] for a in actual] == [b["start"] for b in presented]
     s.finish()
+
+
+def test_two_alternatives_cannot_pair_a_valid_start_with_the_other_practitioner():
+    from app.confirmation import checked_offer
+
+    slots = [
+        {
+            "practitioner_name": f"Dr. {name}",
+            "start": {
+                "iso": f"2026-11-17T{time}:00+01:00",
+                "spoken": f"martes 17 de noviembre a las {time}",
+            },
+        }
+        for name, time in [
+            ("Andrés Peña Salazar", "14:45"),
+            ("Andrés Peña Salazar", "16:00"),
+            ("Lucía Ferrer Castillo", "16:15"),
+        ]
+    ]
+    offer = "El martes a las tres menos cuarto con Andrés Peña o a las cuatro con Lucía Ferrer."
+    assert "14:45" in checked_offer(offer, slots, "es")
+    valid = offer.replace("cuatro con", "cuatro y cuarto con")
+    assert checked_offer(valid, slots, "es") == valid
