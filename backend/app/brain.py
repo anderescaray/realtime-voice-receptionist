@@ -11,7 +11,7 @@ from typing import Protocol
 from anthropic import AsyncAnthropic
 
 from app import config, tools
-from app.confirmation import Readback, checked_offer, correcting_registration, receipt
+from app.confirmation import Readback, checked_offer, correcting_registration, move_dates, receipt
 from app.session import CallSession
 
 
@@ -76,6 +76,7 @@ class Brain:
         self._lock = asyncio.Lock()
         self._system = None
         self._readback: Readback | None = None
+        self._listed_visits = False
 
     async def ask(self, request: str, language: str) -> dict:
         start = self.session.elapsed()
@@ -122,7 +123,7 @@ class Brain:
         prior_answer = None
         retried_empty = False
         offer_slots = []
-        existing = ()
+        visits = []
         phrase = None
         while True:
             reply = await self.llm.reply(
@@ -157,7 +158,11 @@ class Brain:
                 if not say:
                     raise ValueError("empty brain reply")
                 if offer_slots and not phrase and not self.session.emergency_referred:
+                    existing = tuple(datetime.fromisoformat(v["start"]["iso"]) for v in visits)
                     checked = checked_offer(say, offer_slots, self.session.language, existing)
+                    if visits and not self._listed_visits:
+                        checked = move_dates(checked, visits, offer_slots, self.session.language)
+                        self._listed_visits = True
                     if checked != say:
                         say = checked
                         messages[-1]["content"] = say
@@ -239,10 +244,7 @@ class Brain:
                     if result.get("ok"):
                         name = call["name"]
                         if name == "list_appointments":
-                            existing = tuple(
-                                datetime.fromisoformat(visit["start"]["iso"])
-                                for visit in result["appointments"]
-                            )
+                            visits = result["appointments"]
                         if name == "search_availability":
                             offer_slots = result["slots"]
                             # Keep the complete result in the tool log. The spoken

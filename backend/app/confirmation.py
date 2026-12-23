@@ -6,9 +6,9 @@ from datetime import datetime
 
 from app import clinic
 from app.negatives import normalise_words
-from app.readback import TimeMention, check_readback, find_mentions
+from app.readback import DateMention, TimeMention, check_readback, find_mentions
 from app.session import CallSession
-from app.spoken import spoken_time
+from app.spoken import MADRID, spoken_date, spoken_time
 
 
 def _option_matches(option: str, slots: list[dict], existing: tuple[datetime, ...]) -> bool:
@@ -31,6 +31,35 @@ def _option_matches(option: str, slots: list[dict], existing: tuple[datetime, ..
         and check_readback(datetime.fromisoformat(slot["start"]["iso"]), [option], existing) is None
         for slot in slots
     )
+
+
+def move_dates(say: str, visits: list[dict], slots: list[dict], language: str) -> str:
+    """Orient an identified caller with several visits before the first move offer.
+
+    Name dates only. Omit dates already spoken and never guess between two
+    visits for the same treatment.
+    """
+    if not 2 <= len(visits) <= 3 or not slots:
+        return say
+    matching = [v for v in visits if v["treatment"] == slots[0]["treatment"]]
+    if len(matching) != 1:
+        return say
+    times = [datetime.fromisoformat(v["start"]["iso"]).astimezone(MADRID) for v in visits]
+    if len({t.date() for t in times}) != len(times):
+        return say
+    days = {m.day for m in find_mentions(say) if isinstance(m, DateMention)}
+    dates = [spoken_date(t, language).split(" ", 1)[1] for t in times if t.day not in days]
+    if not dates or len(dates) < len(times) - 1:
+        return say
+    es = language == "es"
+    if len(dates) == 1:
+        lead = "También tiene cita el " if es else "You also have a visit on "
+    elif len(dates) < len(times):
+        lead = "También tiene citas el " if es else "You also have visits on "
+    else:
+        lead = "Tiene citas el " if es else "You have visits on "
+    listing = ", ".join(dates[:-1]) + (" y el " if es else " and ") if len(dates) > 1 else ""
+    return f"{lead}{listing}{dates[-1]}. {say}"
 
 
 def checked_offer(

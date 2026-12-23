@@ -345,3 +345,21 @@ def test_move_overview_dates_are_allowed_but_old_time_cannot_replace_the_new_sta
     assert checked_offer(offer, slots, "es", existing) == offer
     wrong = offer.replace("nueve", "once")
     assert "nueve" in checked_offer(wrong, slots, "es", existing)
+
+
+def test_move_overview_keeps_unrelated_treatment_details_private():
+    from app.confirmation import move_dates
+
+    visits = [
+        {"start": {"iso": f"2026-11-{day}T08:00:00+01:00"}, "treatment": treatment}
+        for day, treatment in [(18, "checkup"), (24, "extraction"), (25, "filling")]
+    ]
+    offer = "Para cambiar la extracción del martes 24 de noviembre, ¿le va el lunes a las nueve?"
+    slots = [{"treatment": "extraction"}]
+    spoken = move_dates(offer, visits, slots, "es")
+    assert spoken.count("24") == 1 and "18 de noviembre y el 25 de noviembre" in spoken
+    assert "checkup" not in spoken and "filling" not in spoken
+    assert move_dates(spoken, visits, slots, "es") == spoken
+    assert move_dates(offer, visits[:1], slots, "es") == offer
+    visits[0]["treatment"] = "extraction"
+    assert move_dates(offer, visits, slots, "es") == offer
