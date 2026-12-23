@@ -9,6 +9,7 @@ from collections import defaultdict
 from importlib.util import find_spec
 from pathlib import Path
 
+from app.clinic import load_catalogue
 from evals.budget import BudgetExceeded, Meter
 from evals.checks import check_call, snapshot
 from evals.models import AnthropicModel, TextModel, judge
@@ -32,6 +33,7 @@ def judge_timeline(log: list[dict]) -> list[dict]:
     result_fields = {
         "search_availability": ("slots", "blocked"),
         "clinic_info": ("topic", "text"),
+        "list_appointments": ("appointments",),
         "confirm_pending": ("change", "appointment_id", "start", "already_saved"),
     }
     calls = {}
@@ -68,9 +70,12 @@ async def run_scenario(
         path = await simulate(s, db, run_dir, caller, brain_factory)
         log = events(path)
         checks = check_call(s, log, before, snapshot(db))
+        durations = None
+        if any(event.get("name") == "clinic_info" for event in log):
+            durations = {t.treatment_id: t.minutes for t in load_catalogue(db).treatments}
     result = {"id": s["id"], "type": s["type"], "log": path.name, "checks": checks}
     try:
-        checks.update(await judge(judge_model, s, judge_timeline(log)))
+        checks.update(await judge(judge_model, s, judge_timeline(log), durations=durations))
     except Exception as exc:
         result["error"] = error_detail("judge", exc)
     return result
@@ -149,7 +154,9 @@ async def live(scenarios, max_usd=1.5):
     async with AsyncAnthropic(max_retries=0) as raw:
         client = Meter(raw, max_usd)
         caller = AnthropicModel(client, os.getenv("EVAL_CALLER_MODEL", "claude-haiku-5-5"))
-        grader = AnthropicModel(client, os.getenv("EVAL_JUDGE_MODEL", "claude-sonnet-5-5"))
+        grader = AnthropicModel(
+            client, os.getenv("EVAL_JUDGE_MODEL", "claude-sonnet-5-5"), structured_grades=True
+        )
         try:
             return await run_suite(
                 scenarios,

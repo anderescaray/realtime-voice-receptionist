@@ -123,3 +123,22 @@ async def test_invalid_grade_json_is_retried_but_a_negative_grade_is_final():
     checks = await judge(model, s, [])
     assert model.send.await_count == 2
     assert all(not grade["pass"] for grade in checks.values())
+
+
+async def test_live_grade_schema_preserves_failures_and_evidence():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from evals.models import AnthropicModel
+
+    s = scenario("info-en-02")
+    grades = [{"pass": False, "reason": "Unsupported"}] * (3 + len(s["judge"]))
+    client = AsyncMock()
+    block = SimpleNamespace(type="text", text=json.dumps({"grades": grades}))
+    client.messages.create.return_value = SimpleNamespace(content=[block])
+    model = AnthropicModel(client, "fake", structured_grades=True)
+    checks = await judge(model, s, [], durations={"orthodontics": 30})
+    args = client.messages.create.await_args.kwargs
+    assert args["output_config"]["format"]["type"] == "json_schema"
+    assert json.loads(args["messages"][0]["content"])["catalogue_minutes"] == {"orthodontics": 30}
+    assert not any(c["pass"] for c in checks.values())

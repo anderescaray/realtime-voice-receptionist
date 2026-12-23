@@ -226,6 +226,9 @@ async def test_tool_changes(sid, tmp_path):
     after = checks.snapshot(db)
     verdict = checks.database(s, log, before, after)
     assert verdict["pass"], verdict
+    if s["type"] == "message":
+        next(iter(after["messages"].values()))["phone"] = "+4479460010"
+        assert not checks.database(s, log, before, after)["pass"]
     if s["type"] in ("new_patient", "move"):
         assert checks.offered(log)["pass"]
         assert not checks.offered([e for e in log if e.get("name") != "search_availability"])[

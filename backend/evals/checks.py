@@ -64,6 +64,10 @@ def database(s, log, before, after):
     if len(messages) != expected_messages:
         return verdict(False, f"Expected {expected_messages} callbacks, got {len(messages)}")
 
+    phone = s["facts"].get("phone")
+    if phone and any(row["phone"] != phone for row in messages.values()):
+        return verdict(False, "Callback number differs from caller facts")
+
     patients = after["patients"]
     new_ids = patients.keys() - before["patients"].keys()
     if len(new_ids) != actions["register"] or any(

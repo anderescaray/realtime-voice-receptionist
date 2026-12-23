@@ -103,7 +103,7 @@ async def test_failure(tmp_path, monkeypatch, language, timeout):
     ]
 
 
-def action(name, **args):
+def action(name, /, **args):
     return {"content": [{"type": "tool_use", "id": name, "name": name, "input": args}]}
 
 
@@ -300,3 +300,27 @@ def test_two_alternatives_cannot_pair_a_valid_start_with_the_other_practitioner(
     assert "14:45" in checked_offer(offer, slots, "es")
     valid = offer.replace("cuatro con", "cuatro y cuarto con")
     assert checked_offer(valid, slots, "es") == valid
+
+
+async def test_callback_keeps_area_code_even_if_model_loses_it(tmp_path):
+    s = make_session(tmp_path, db_path=build_seeded_db(tmp_path), language="en")
+    text = "My phone number is plus 4 4, 2 0, 7 9, 4 6, 0 0 1 0. Please call about the invoice."
+    s.log("transcript", role="caller", text=text)
+    fake = AsyncMock()
+    fake.reply.side_effect = [
+        action("take_message", name="Emily Taylor", phone="+447946001 0", text="Invoice"),
+        ANSWER,
+    ]
+    await Brain(s, llm=fake).ask(text, "en")
+    rows = s.db.execute("SELECT phone FROM messages WHERE call_id=?", (s.call_id,)).fetchall()
+    assert [r[0] for r in rows] == ["+442079460010"]
+    s.finish()
+
+
+def test_explicit_contact_only_accepts_a_single_labelled_number():
+    from app.brain import _explicit_contact
+
+    assert _explicit_contact("Mi teléfono es más 34 611 234 567.") == "+34611234567"
+    assert _explicit_contact("The clinic is +44 20 7946 0010.") is None
+    assert _explicit_contact("My phone is +44 20 7946 0010 or +44 20 7946 0011") is None
+    assert _explicit_contact("My phone is +44 20 7946 0010. Call after 2") is None

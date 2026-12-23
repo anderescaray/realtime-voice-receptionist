@@ -14,6 +14,25 @@ from app.confirmation import Readback, checked_offer, correcting_registration, r
 from app.session import CallSession
 
 
+def _explicit_contact(text: str) -> str | None:
+    """Preserve digit groups in a single, self-labelled international number.
+
+    Do not infer digits from prose, a voice summary or a second number.
+    """
+    matches = re.findall(r"(?:\+|\bplus\b|\bmás\b)\s*([0-9][0-9 ,()-]*[0-9])", text, re.I)
+    if len(matches) != 1 or not re.search(
+        r"\b(?:(?:phone|number|mobile) is|(?:teléfono|móvil|número) es)\s*"
+        r"(?:\+|plus\b|más\b)",
+        text,
+        re.I,
+    ):
+        return None
+    digits = re.sub(r"[^0-9]", "", matches[0])
+    if len(re.sub(r"[^0-9]", "", text)) != len(digits):
+        return None
+    return tools.normalize_phone("+" + digits)
+
+
 class BrainLLM(Protocol):
     async def reply(
         self, system: str, messages: list[dict], specs: list[dict], *, tool_choice: dict
@@ -84,6 +103,8 @@ class Brain:
             content = (
                 "Caller language: English. Reply in English unless asked to switch.\n" + request
             )
+        caller = self.session.last_caller_text
+        phone = _explicit_contact(caller.text) if caller and caller.text in request else None
         messages = [*self.history, {"role": "user", "content": content}]
         remaining = 6
         staged_here = False
@@ -179,6 +200,10 @@ class Brain:
                     if staged_here and call["name"] == "confirm_pending":
                         entry["content"] = "Read the pending change and wait for a new caller turn."
                         continue
+                    if phone and call["name"] == "take_message":
+                        # A missing area code can still pass E.164 validation.
+                        # Use the caller's digits before the immediate write.
+                        call["input"] = {**call["input"], "phone": phone}
                     result = await tools.call_tool(
                         self.session, call["name"], call["input"], tool_call_id=call["id"]
                     )

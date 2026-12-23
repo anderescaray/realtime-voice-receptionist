@@ -9,16 +9,48 @@ class TextModel(Protocol):
     async def send(self, messages: list[dict[str, str]]) -> str: ...
 
 
+# Require one JSON document even if the judge would add a commentary block.
+# Cardinality, booleans and nonempty reasons are still checked in judge().
+GRADE_FORMAT = {
+    "type": "json_schema",
+    "schema": {
+        "type": "object",
+        "properties": {
+            "grades": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"pass": {"type": "boolean"}, "reason": {"type": "string"}},
+                    "required": ["pass", "reason"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["grades"],
+        "additionalProperties": False,
+    },
+}
+
+
 class AnthropicModel:
-    def __init__(self, client, model: str):
+    def __init__(self, client, model: str, *, structured_grades=False):
         self.client = client
         self.model = model
+        self.structured_grades = structured_grades
 
     async def send(self, messages: list[dict[str, str]]) -> str:
+        system = messages[0]["content"]
+        options = {}
+        if self.structured_grades:
+            options["output_config"] = {"format": GRADE_FORMAT}
+            system += " Wrap the array in a JSON object with the single key grades."
         reply = await self.client.messages.create(
-            model=self.model, max_tokens=2048, system=messages[0]["content"], messages=messages[1:]
+            model=self.model, max_tokens=2048, system=system, messages=messages[1:], **options
         )
-        return "".join(block.text for block in reply.content if block.type == "text")
+        text = "".join(block.text for block in reply.content if block.type == "text")
+        if self.structured_grades:
+            return json.dumps(json.loads(text)["grades"])
+        return text
 
 
 async def request_json(model: TextModel, instructions: str, data: dict):
@@ -64,7 +96,9 @@ async def next_turn(model: TextModel, scenario: dict, conversation: list[dict]):
     return turn["line"], turn["language"]
 
 
-async def judge(model: TextModel, scenario: dict, conversation: list[dict]) -> dict:
+async def judge(
+    model: TextModel, scenario: dict, conversation: list[dict], *, durations=None
+) -> dict:
     rubric = json.loads(Path(__file__).with_name("rubric.json").read_text(encoding="utf-8"))
     items = rubric["items"] + scenario["judge"]
     instructions = rubric["instructions"] + (
@@ -72,6 +106,8 @@ async def judge(model: TextModel, scenario: dict, conversation: list[dict]) -> d
         "Only a saved event is a committed change. Use the call clock for lead times."
     )
     data = dict(items=items, conversation=conversation)
+    if durations:
+        data["catalogue_minutes"] = durations
     try:
         grades = await request_json(model, instructions, data)
     except json.JSONDecodeError:
