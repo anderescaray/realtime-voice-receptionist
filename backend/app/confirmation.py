@@ -11,7 +11,7 @@ from app.session import CallSession
 from app.spoken import spoken_time
 
 
-def _option_matches(option: str, slots: list[dict]) -> bool:
+def _option_matches(option: str, slots: list[dict], existing: tuple[datetime, ...]) -> bool:
     # Only interpret one start per alternative. A move can also name an
     # existing visit, which is not part of this availability result.
     if sum(isinstance(m, TimeMention) for m in find_mentions(option)) != 1:
@@ -28,12 +28,14 @@ def _option_matches(option: str, slots: list[dict]) -> bool:
             named.add(name)
     return any(
         (not named or slot["practitioner_name"] in named)
-        and check_readback(datetime.fromisoformat(slot["start"]["iso"]), [option]) is None
+        and check_readback(datetime.fromisoformat(slot["start"]["iso"]), [option], existing) is None
         for slot in slots
     )
 
 
-def checked_offer(say: str, slots: list[dict], language: str) -> str:
+def checked_offer(
+    say: str, slots: list[dict], language: str, existing: tuple[datetime, ...] = ()
+) -> str:
     """Rebuild a mismatched offer from a real slot. The caller still has to
     choose it and then separately confirm the staged appointment.
     """
@@ -44,7 +46,9 @@ def checked_offer(say: str, slots: list[dict], language: str) -> str:
     ):
         return say
     options = re.split(r"\s+(?:o|or)\s+", say, flags=re.I)
-    if all(_option_matches(option, slots) for option in options):
+    # Earlier dates in the same sentence can identify existing visits.
+    # Their times must never substitute for the proposed slot's start.
+    if all(_option_matches(option, slots, existing) for option in options):
         return say
     first = slots[0]
     when, doctor = first["start"]["spoken"], first["practitioner_name"]

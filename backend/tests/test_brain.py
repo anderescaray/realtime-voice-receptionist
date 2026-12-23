@@ -324,3 +324,24 @@ def test_explicit_contact_only_accepts_a_single_labelled_number():
     assert _explicit_contact("The clinic is +44 20 7946 0010.") is None
     assert _explicit_contact("My phone is +44 20 7946 0010 or +44 20 7946 0011") is None
     assert _explicit_contact("My phone is +44 20 7946 0010. Call after 2") is None
+
+
+def test_move_overview_dates_are_allowed_but_old_time_cannot_replace_the_new_start():
+    from datetime import datetime
+
+    from app.confirmation import checked_offer
+
+    slots = [
+        {
+            "practitioner_name": "Elena Torres",
+            "start": {
+                "iso": "2026-11-30T09:00:00+01:00",
+                "spoken": "lunes 30 de noviembre a las nueve de la mañana",
+            },
+        }
+    ]
+    existing = (datetime.fromisoformat("2026-11-24T11:00:00+01:00"),)
+    offer = "Para cambiar la del martes 24 de noviembre, ¿le va el lunes 30 a las nueve?"
+    assert checked_offer(offer, slots, "es", existing) == offer
+    wrong = offer.replace("nueve", "once")
+    assert "nueve" in checked_offer(wrong, slots, "es", existing)

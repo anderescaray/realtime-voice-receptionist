@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 from contextlib import suppress
+from datetime import datetime
 from typing import Protocol
 
 from anthropic import AsyncAnthropic
@@ -121,6 +122,7 @@ class Brain:
         prior_answer = None
         retried_empty = False
         offer_slots = []
+        existing = ()
         phrase = None
         while True:
             reply = await self.llm.reply(
@@ -155,7 +157,7 @@ class Brain:
                 if not say:
                     raise ValueError("empty brain reply")
                 if offer_slots and not phrase and not self.session.emergency_referred:
-                    checked = checked_offer(say, offer_slots, self.session.language)
+                    checked = checked_offer(say, offer_slots, self.session.language, existing)
                     if checked != say:
                         say = checked
                         messages[-1]["content"] = say
@@ -236,6 +238,11 @@ class Brain:
                         phrase = "emergency"
                     if result.get("ok"):
                         name = call["name"]
+                        if name == "list_appointments":
+                            existing = tuple(
+                                datetime.fromisoformat(visit["start"]["iso"])
+                                for visit in result["appointments"]
+                            )
                         if name == "search_availability":
                             offer_slots = result["slots"]
                             # Keep the complete result in the tool log. The spoken
