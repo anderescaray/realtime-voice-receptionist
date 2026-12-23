@@ -427,6 +427,72 @@ def _load_same_day_urgent(db_path: Path) -> set[str]:
         return set()
 
 
+def _clinic_tz(conn: sqlite3.Connection) -> ZoneInfo:
+    site = conn.execute("SELECT timezone FROM site LIMIT 1").fetchone()
+    if site is None:
+        raise HTTPException(status_code=503, detail="diary database not available")
+    return ZoneInfo(site["timezone"])
+
+
+def _practitioners(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [
+        dict(r)
+        for r in conn.execute("SELECT practitioner_id, name, role FROM practitioners ORDER BY name")
+    ]
+
+
+def _appointments(
+    conn: sqlite3.Connection, first: date, days: int, tz: ZoneInfo
+) -> list[dict[str, Any]]:
+    """Appointments starting in `days` clinic days from `first`, whatever their status."""
+    start_local = datetime(first.year, first.month, first.day, tzinfo=tz)
+    end_local = start_local + timedelta(days=days)
+    start_utc = start_local.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_utc = end_local.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = conn.execute(
+        """
+        SELECT a.*, p.first_name, p.last_name1, p.last_name2,
+               pr.name AS practitioner_name,
+               t.name_es AS treatment_name_es, t.name_en AS treatment_name_en
+        FROM appointments a
+        JOIN patients p ON p.patient_id = a.patient_id
+        JOIN practitioners pr ON pr.practitioner_id = a.practitioner_id
+        JOIN treatments t ON t.treatment_id = a.treatment_id
+        WHERE a.start_utc >= ? AND a.start_utc < ?
+        ORDER BY a.start_utc, a.practitioner_id
+        """,
+        (start_utc, end_utc),
+    ).fetchall()
+
+    appts: list[dict[str, Any]] = []
+    for r in rows:
+        st_utc = datetime.strptime(r["start_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        en_utc = datetime.strptime(r["end_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        parts = [r["first_name"], r["last_name1"]]
+        if r["last_name2"]:
+            parts.append(r["last_name2"])
+        appts.append(
+            {
+                "appointment_id": r["appointment_id"],
+                "status": r["status"],
+                "start_utc": r["start_utc"],
+                "end_utc": r["end_utc"],
+                "start_local": st_utc.astimezone(tz).isoformat(),
+                "end_local": en_utc.astimezone(tz).isoformat(),
+                "practitioner_id": r["practitioner_id"],
+                "practitioner_name": r["practitioner_name"],
+                "treatment_id": r["treatment_id"],
+                "treatment_name_es": r["treatment_name_es"],
+                "treatment_name_en": r["treatment_name_en"],
+                "patient_id": r["patient_id"],
+                "patient_name": " ".join(parts),
+                "same_day_urgent": bool(r["same_day_urgent"]),
+                "created_by_call": r["created_by_call"],
+            }
+        )
+    return appts
+
+
 def _strip_internal(summary: dict[str, Any]) -> dict[str, Any]:
     s = dict(summary)
     for key in [k for k in s if k.startswith("_")]:
@@ -614,15 +680,7 @@ def create_app(
 
         with closing(_require_db()) as conn:
             conn.row_factory = sqlite3.Row
-            site = conn.execute("SELECT timezone FROM site LIMIT 1").fetchone()
-            if site is None:
-                raise HTTPException(status_code=503, detail="diary database not available")
-            tz = ZoneInfo(site["timezone"])
-            start_local = datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=tz)
-            end_local = start_local + timedelta(days=1)
-            start_utc = start_local.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-            end_utc = end_local.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
+            tz = _clinic_tz(conn)
             closure = conn.execute(
                 "SELECT name FROM closures WHERE date = ?", (date_str,)
             ).fetchone()
@@ -634,58 +692,60 @@ def create_app(
                     (date_str, date_str),
                 )
             ]
-            practitioners = [
-                {"practitioner_id": r["practitioner_id"], "name": r["name"], "role": r["role"]}
-                for r in conn.execute(
-                    "SELECT practitioner_id, name, role FROM practitioners ORDER BY name"
-                )
-            ]
-            rows = conn.execute(
-                """
-                SELECT a.*, p.first_name, p.last_name1, p.last_name2,
-                       pr.name AS practitioner_name,
-                       t.name_es AS treatment_name_es, t.name_en AS treatment_name_en
-                FROM appointments a
-                JOIN patients p ON p.patient_id = a.patient_id
-                JOIN practitioners pr ON pr.practitioner_id = a.practitioner_id
-                JOIN treatments t ON t.treatment_id = a.treatment_id
-                WHERE a.start_utc >= ? AND a.start_utc < ?
-                ORDER BY a.start_utc, a.practitioner_id
-                """,
-                (start_utc, end_utc),
-            ).fetchall()
-
-        appts: list[dict[str, Any]] = []
-        for r in rows:
-            st_utc = datetime.strptime(r["start_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-            en_utc = datetime.strptime(r["end_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-            parts = [r["first_name"], r["last_name1"]]
-            if r["last_name2"]:
-                parts.append(r["last_name2"])
-            appts.append(
-                {
-                    "appointment_id": r["appointment_id"],
-                    "status": r["status"],
-                    "start_utc": r["start_utc"],
-                    "end_utc": r["end_utc"],
-                    "start_local": st_utc.astimezone(tz).isoformat(),
-                    "end_local": en_utc.astimezone(tz).isoformat(),
-                    "practitioner_id": r["practitioner_id"],
-                    "practitioner_name": r["practitioner_name"],
-                    "treatment_id": r["treatment_id"],
-                    "treatment_name_es": r["treatment_name_es"],
-                    "treatment_name_en": r["treatment_name_en"],
-                    "patient_id": r["patient_id"],
-                    "patient_name": " ".join(parts),
-                    "same_day_urgent": bool(r["same_day_urgent"]),
-                    "created_by_call": r["created_by_call"],
-                }
-            )
+            practitioners = _practitioners(conn)
+            appts = _appointments(conn, day, 1, tz)
 
         return {
             "date": date_str,
-            "timezone": site["timezone"],
+            "timezone": tz.key,
             "closure": closure["name"] if closure else None,
+            "absences": absences,
+            "practitioners": practitioners,
+            "appointments": appts,
+        }
+
+    @app.get("/api/appointments/week")
+    def appointments_by_week(
+        date_str: Annotated[str | None, Query(alias="date")] = None,
+    ) -> dict[str, Any]:
+        """The Monday-to-Sunday week that holds `date` (default: today at the clinic)."""
+        try:
+            day = date.fromisoformat(date_str) if date_str is not None else None
+            if day is not None:
+                day - timedelta(days=7), day + timedelta(days=7)  # both neighbours must exist
+        except (ValueError, OverflowError):
+            raise HTTPException(status_code=422, detail="invalid date") from None
+
+        with closing(_require_db()) as conn:
+            conn.row_factory = sqlite3.Row
+            tz = _clinic_tz(conn)
+            today = datetime.now(tz).date()
+            day = day or today
+            first = day - timedelta(days=day.weekday())
+            dates = [(first + timedelta(days=n)).isoformat() for n in range(7)]
+            closures = {
+                r["date"]: r["name"]
+                for r in conn.execute(
+                    "SELECT date, name FROM closures WHERE date BETWEEN ? AND ?",
+                    (dates[0], dates[-1]),
+                )
+            }
+            absences = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT practitioner_id, start_date, end_date, reason, start_local, end_local "
+                    "FROM absences WHERE start_date <= ? AND end_date >= ? "
+                    "ORDER BY start_date, practitioner_id",
+                    (dates[-1], dates[0]),
+                )
+            ]
+            practitioners = _practitioners(conn)
+            appts = _appointments(conn, first, 7, tz)
+
+        return {
+            "today": today.isoformat(),
+            "timezone": tz.key,
+            "days": [{"date": d, "closure": closures.get(d)} for d in dates],
             "absences": absences,
             "practitioners": practitioners,
             "appointments": appts,
