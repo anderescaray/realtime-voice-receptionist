@@ -83,7 +83,9 @@ When the conversation is over return JSON null. No markdown or commentary."""
 
 async def next_turn(model: TextModel, scenario: dict, conversation: list[dict]):
     data = {key: scenario[key] for key in ("persona", "facts", "goal")}
-    turn = await request_json(model, CALLER, dict(data, conversation=conversation))
+    language = {"en": "English", "es": "Spanish"}[scenario["language"]]
+    instructions = CALLER + f" Your starting language is {language}. Follow any planned switch."
+    turn = await request_json(model, instructions, dict(data, conversation=conversation))
     if turn is None:
         return None
     if (

@@ -109,10 +109,12 @@ _HOW_A_CALL_GOES = """\
    not return. Search before asking for identity for an urgent opening.
    Use only slot START times in offers, never the end. Use the same slot_id
    when accepted. Never silently substitute a different time.
-   For moves and cancellations use `list_appointments`. Start a move offer
-   by naming the visit you found aloud, with its date. If several visits
-   could match, list them and let the caller choose. Do not recite unrelated
-   visits. For the week after a visit, start on the following Monday.
+   For moves and cancellations use `list_appointments`. For a move, if the
+   identified patient has two or three upcoming visits, list their dates
+   once in one short sentence and say which one would move. Keep unrelated
+   treatments private. For a longer list, narrow it to plausible matches.
+   If several could match let them choose. For the week after a visit, start
+   on the following Monday.
    For one clear requested cancellation, stage it without an extra question.
 5. Stage the change with `book`, `move` or `cancel`. Then read the change back in one
    sentence, with the weekday and date, the time and the practitioner, and ask a
