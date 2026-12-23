@@ -126,3 +126,185 @@ Exclude only explicitly labelled birth dates from appointment comparison.
   before disconnect. Keep the D22 caller interruption exception. A normal
   goodbye after a completed action gets a reopen window. Only the server
   finishes the session. A disconnected peer cannot be made to hear a goodbye.
+
+## Replaying a call
+
+Run from `backend` with the local Kokoro model cached and provider keys
+available. The live commands incur charges. Use fictitious data only. The
+benchmark creates a disposable seeded database for each call and runs both
+ends of a WebRTC call locally. No running call server is required.
+
+```bash
+export VOICE=gemini CLIPS_VOICE_SET=kokoro-ef_dora
+uv run python -m scripts.flow_bench --max-usd 0.75 --cases book move cancel
+MAX_CALL_SECS=49 uv run python -m scripts.flow_bench --max-usd 0.18 --cases audio
+make evals LIVE=1 MAX_USD=0.65
+```
+
+The audio probe also works with `VOICE=cascade` and `VOICE=openai`. OpenAI
+remains a voice-only line. Normal calls retain the 300 s deadline. Use
+`make verify` for offline tests. The bench writes the event log and
+stereo recording to ignored `data/flow/` and deletes the temporary database.
+Text evals keep their logs and report in ignored `data/evals/`. The time in the
+benchmark comes from the caller microphone and received PCM. A progress
+recording is a real first response. The separate content estimate skips its
+duration and looks for the next voiced sample. This approximation can include
+a trailing syllable or lose the beginning of a closely following answer.
+Longest silence includes the gap after a hold. The intentional hello over the
+disclosure is a setup action in the audio probe, outside the timed turns.
+
+The booking caller reports pain, denies the grouped symptoms, requests
+Wednesday morning, gives their details, corrects the surname, switches to
+17:00, confirms, then says goodbye. The first six steps can span several
+turns depending on what the agent asks. The script checks the database,
+including the corrected surname, phone, birth date and time. It checks the
+other two appointment IDs, successful confirmation, offered slots, discarded
+operations and a single outcome. Missing answers or failed checks give a
+nonzero exit. The move caller can clarify the week if asked for a preference.
+
+## Measurements from the iterations
+
+These are individual scripted calls with synthetic speech. The main build was
+`746f74a`. The comparison with B above is illustrative because a human and
+the script speak at different speeds and may volunteer different details.
+The first queue version overused the recorded lines. The adaptive trial
+reduced them, but disabling Haiku thinking also made tool decisions worse.
+Keep the model's default reasoning for the hand-off. The [Haiku guidance](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5)
+describes the latency and tool-choice trade-off.
+
+| Script and build | Duration | Turns | Holds | Longest silence | Heard at peer (§13) |
+|---|---:|---:|---:|---:|---|
+| Book, main | 230.8 s | 12 | 0 | 6.21 s | p50 3896 / p90 6023 ms (n = 12 answered, overlap 0%, 0 unanswered) |
+| Book, first queue | 176.9 s | 12 | 11 | 2.72 s | p50 1886 / p90 1925 ms (n = 12 answered, overlap 0%, 0 unanswered) |
+| Book, adaptive trial | 169.3 s | 12 | 6 | 3.04 s | p50 1817 / p90 2287 ms (n = 12 answered, overlap 0%, 0 unanswered) |
+| Book, default reasoning restored | 171.6 s | 12 | 9 | 2.26 s | p50 1817 / p90 2158 ms (n = 12 answered, overlap 0%, 0 unanswered) |
+| Book, more local collection | 132.3 s | 10 | 6 | 2.31 s | p50 1766 / p90 2306 ms (n = 10 answered, overlap 0%, 0 unanswered) |
+| Book, start-time check | 152.7 s | 11 | 7 | 2.53 s | p50 1787 / p90 2226 ms (n = 11 answered, overlap 0%, 0 unanswered) |
+| Move, main | 90.8 s | 5 | 0 | 6.25 s | p50 3326 / p90 5126 ms (n = 5 answered, overlap 0%, 0 unanswered) |
+| Move, default reasoning restored | 66.0 s | 5 | 3 | 2.86 s | p50 1786 / p90 2030 ms (n = 5 answered, overlap 0%, 0 unanswered) |
+| Cancel, main | 63.2 s | 4 | 0 | 5.23 s | p50 3055 / p90 4674 ms (n = 4 answered, overlap 0%, 0 unanswered) |
+| Cancel, default reasoning restored | 52.2 s | 4 | 2 | 2.23 s | p50 1806 / p90 2101 ms (n = 4 answered, overlap 0%, 0 unanswered) |
+
+| Latest observation for each script | Estimated start of substantive speech (§13) | Brain calls / total time | Estimated USD per call / minute |
+|---|---|---:|---:|
+| Book | p50 2946 / p90 4606 ms (n = 11 answered, overlap 0%, 0 unanswered) | 9 / 17.03 s | 0.24656 / 0.09688 |
+| Move | p50 3346 / p90 4678 ms (n = 5 answered, overlap 0%, 0 unanswered) | 4 / 6.50 s | 0.06973 / 0.06342 |
+| Cancel | p50 2767 / p90 3586 ms (n = 4 answered, overlap 0%, 0 unanswered) | 3 / 4.09 s | 0.04985 / 0.05725 |
+
+The agent spoke 396 words in the scripted main booking and 240 in the
+latest booking, **including** the disclosure and seven waits (whitespace
+counts on the agent transcripts). The longest reply fell from 59 to 26 words.
+The receipt went from 43 words to four. The brain handled 11 requests in
+26.383 s on main and 9 in 17.032 s in the latest run. It logged 137,265
+cache-read tokens versus zero on main. These are joint effects of wording,
+model behaviour, caching and fewer requests. They do not isolate cache speed.
+
+The last booking took 34% less time than the scripted baseline. The preceding
+run was 43% shorter, with one fewer turn. Neither result predicts the length
+of a human call. All voice runs predate the final prompt, practitioner and move
+overview refinements. The caller heard a progress line on seven out of eleven turns in
+the last booking, including three short ones, never the same one twice in a
+row. A listener should check whether this still feels repetitive. It is still
+possible to spend several seconds waiting for the actual result. The agent
+asks for several missing details together. In this script the caller gives
+the birth date first and waits to be asked for the phone number again. A
+corrected registration is discarded and staged again. A successful combined
+registration and booking can use its tool summary immediately. A subsequent
+correction repeats the changed details and a time anchor. A successful save
+gets a one-sentence receipt.
+
+The latest booking, move and cancellation had no missing transcripts or read-back
+mismatches. All three passed the persistent-state checks. A short synthetic
+mic check was misheard by multilingual Flux. A longer Spanish question was
+understood. Gemini, OpenAI and cascade all completed the shortened cap probe
+with exactly one disclosure, warning and closing. With a 49 s deadline the
+warning began at 19.1–19.5 s, the closing began at 49.0 s and agent hangup
+followed at 54.4 s on all three providers. This probe exercised an idle
+deadline after a spoken answer. The active-receipt case uses a fake clock
+and audio events in the offline suite. The recorded caller channel
+contained the overlapping hello. The peer audio contained the full greeting
+and closing waveforms. Streaming silent packets from OpenAI initially built
+a queue behind the greeting. Dropping redundant silent padding after the
+speech-stop detector's tail fixed this. On caller barge-in, D22 protects
+the disclosure and emergency audio. An interrupted cap closing still ends
+the call. A disconnected peer cannot receive queued speech.
+
+Rates are estimates using [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing)
+and [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing)
+as recorded in `scripts/call_costs.py` and `evals/budget.py` (price
+snapshot 2026-11-07, all calls priced at paid rates, actual billing unknown).
+The main booking, move and cancellation cost an estimated $0.38424, $0.10282
+and $0.06780 per call, respectively ($0.09988, $0.06792 and $0.06433 per
+minute). Text runs reserve for each request before sending it. Failed
+requests can retain that reserve. Voice runs monitor usage reports, leave a margin for the next report
+and stop before starting a case that lacks a reserve. Provider reporting can
+lag. These amounts are conservative planning figures, subject to billing tier.
+
+## Text evaluation and remaining checks
+
+The last full live run on the start-time check passed the nine deterministic
+checks in 30/30 scenarios and passed all checks in 23/30. Two judge replies
+were invalid JSON. The other failures concerned a language switch, callback
+digits, the duration of a consultation and two appointment moves. The
+database check at that point counted callbacks without checking the number.
+The judge found a missing area code even though the saved string passed
+phone format validation.
+
+Subsequent changes preserve a single clearly labelled international number
+in a caller transcript and check callback numbers against fixture facts.
+They also pair named practitioners with parsed slot times in simple offers,
+follow an explicit language switch during a cancellation retry and clarify
+the original visit when discussing a move. The spoken-offer check does not
+parse every phrasing. Slot IDs and fresh confirmation remain mandatory.
+The judge gets catalogue durations and appointment lookup results. It uses
+[structured output](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+for the grade document. The rubric, scenarios, models and passing threshold
+are unchanged. A valid negative grade is final for that run.
+
+The seven failed cases were rerun with the same Haiku caller and brain and
+Sonnet judge. Five passed immediately. The next two runs on information and
+rescheduling scored 0/2 and 1/2. With a brief overview of upcoming dates for
+a verified patient moving one of several visits, the remaining move passed
+1/1. This covers the earlier failures individually. There is no single green
+30-case run on the final revision. Treat the full suite as outstanding.
+The cumulative estimate for voice experiments and text evals, including
+failed reserves, is $4.934948.
+
+## Browser listening check
+
+Use an isolated demo database with a recent Monday anchor. Run from `backend`
+with the same provider environment used for development. The browser uses
+the real date. The December script assumes a call on 23 December 2026.
+Adjust the anchor and requested weekday together on later dates.
+
+```bash
+demo=$(mktemp -d)
+uv run python -m seed.build --db "$demo/clinic.db" --anchor 2026-12-21
+CLINIC_DB="$demo/clinic.db" VOICE=gemini make run
+```
+
+Open [the local call page](http://localhost:7860/) and use headphones.
+
+1. Say “Hola” in the first second. The disclosure should finish once.
+   Follow with “Me duele una muela. Quiero cita para la semana que viene.”
+   Wait for the symptom check, then say “No, nada de eso. ¿Puede ser el
+   miércoles treinta por la mañana?” Try talking over a progress line.
+2. Take a real offer with “La primera. Soy nueva, Laura Prado Ruiz.” Supply
+   “Nací el veintinueve de agosto de dos mil cuatro” and “Mi teléfono es
+   más cuatro cuatro, dos cero, siete nueve cuatro seis, cero nueve cero uno.”
+3. At the read-back, say “Espera, he dicho mal el apellido. Es Pardo Ruiz,
+   no Prado.” Then “Pensándolo mejor, ¿puede ser a las cinco de la tarde?”
+   Accept the new time if offered, wait for the shorter confirmation and say
+   “Sí, por favor, confirmo.” Expect one corrected registration and one
+   appointment, then a short receipt. Say “Gracias, hasta luego.”
+4. On another call say “Tengo la cara hinchada” and then “Y ahora tengo
+   fiebre.” Listen for the protected emergency recording immediately.
+5. Restart with `MAX_CALL_SECS=49 CLINIC_DB="$demo/clinic.db" VOICE=gemini make run`.
+   Listen for one warning near 19 s, then ask a question near the deadline.
+   Audio already being spoken should finish before the closing. During a
+   separate trial, interrupt the closing to check the D22 hangup rule.
+
+The committed set uses a local Kokoro voice. Its timbre can differ from
+Gemini and OpenAI. Matching production audio still needs separate approval
+under D18. The experiments do not establish human preference or recovery
+from a dropped network connection.
