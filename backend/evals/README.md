@@ -57,3 +57,24 @@ count graded checks, pooling scenario-specific items individually. Execution
 and judge errors fail the scenario and appear separately. Exit codes are 0
 for success, 1 for failed checks and 2 for invalid arguments or missing brain.
 These results measure brain decisions and requested speech only.
+
+## Baseline
+
+`baseline.json` and `baseline.md` hold the run every change is measured against. They
+appear with the first full live run:
+
+```bash
+make evals LIVE=1                            # costs money
+uv run python -m evals.baseline save         # keep the newest run as the baseline
+uv run python -m evals.baseline compare      # exit 1 when a check drops below it
+```
+
+`save` refuses a run with errors or missing scenarios, and `compare` fails one, because
+their pass rates look better than they are. Adding or removing a scenario needs a new
+baseline. The comparison is strict: models vary between runs, so one more failure can
+come from chance. Read the failure, and run again before blaming the change.
+
+The **Text evals** workflow does this on GitHub, only when started by hand or when a
+pull request gets the `run-evals` label, because each run costs money. It needs the
+`EVALS_ANTHROPIC_API_KEY` repository secret. To test later pushes, remove the label and
+add it again.
