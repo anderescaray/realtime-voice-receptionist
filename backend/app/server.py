@@ -71,7 +71,8 @@ async def lifespan(app: FastAPI):
     if config.VOICE == "cascade":
         from app.voice import cascade
 
-        logger.info("loading the local Kokoro voice (first run downloads ~330 MB)")
+        if config.CASCADE_TTS == "kokoro":
+            logger.info("loading the local Kokoro voice (first run downloads ~330 MB)")
         await asyncio.to_thread(cascade.warm_up)
     logger.info(f"ready: VOICE={config.VOICE} on http://localhost:{config.PORT}")
     yield
@@ -182,9 +183,11 @@ async def index():
 
 @app.get("/health")
 async def health():
+    tts = config.CASCADE_TTS if config.VOICE == "cascade" else None
     return {
         "ok": True,
         "voice": config.VOICE,
+        "tts": tts,
         "active_calls": len(ACTIVE),
         "daily_limit": "off" if admission.unlimited() else "on",
         "turnstile": "off" if config.TURNSTILE_DISABLED else "on",

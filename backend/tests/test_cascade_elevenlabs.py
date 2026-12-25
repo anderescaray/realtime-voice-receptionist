@@ -2,7 +2,10 @@
 
 import io
 import json
+import subprocess
+import urllib.error
 import wave
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -10,10 +13,10 @@ import pytest
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.services.kokoro.tts import KokoroTTSService
 
-from app import config, voice
+from app import config, server, voice
 from app.voice import cascade, clips
 from app.voice.clipgen import elevenlabs
-from scripts import call_costs
+from scripts import call_costs, voice_bench
 from scripts import clips as clips_script
 from tests.session_fixtures import build_seeded_db, make_session, read_events
 
@@ -49,6 +52,30 @@ def test_make_tts_elevenlabs_needs_a_key(b2, monkeypatch):
     monkeypatch.setattr(config, "ELEVENLABS_API_KEY", "")
     with pytest.raises(ValueError, match="ELEVENLABS_API_KEY"):
         cascade.make_tts()
+
+
+@pytest.mark.parametrize("key", ["", "sk_secret\n", " sk_secret", "sk_se cret", "sk_secret\t"])
+def test_server_refuses_to_start_without_a_usable_key(b2, monkeypatch, key):
+    monkeypatch.setattr(config, "ELEVENLABS_API_KEY", key)
+    with pytest.raises(ValueError, match="ELEVENLABS_API_KEY") as exc:
+        cascade.warm_up()
+    assert "secret" not in str(exc.value)
+
+
+async def test_server_start_checks_the_elevenlabs_key(b2, monkeypatch):
+    monkeypatch.setattr(config, "VOICE", "cascade")
+    monkeypatch.setattr(config, "ELEVENLABS_API_KEY", "")
+    monkeypatch.setattr(clips, "load", Mock())
+    with pytest.raises(ValueError, match="ELEVENLABS_API_KEY"):
+        async with server.lifespan(server.app):
+            pytest.fail("started without a key")
+
+
+async def test_health_names_the_cascade_voice(b2, monkeypatch):
+    monkeypatch.setattr(config, "VOICE", "cascade")
+    assert (await server.health())["tts"] == "elevenlabs"
+    monkeypatch.setattr(config, "VOICE", "gemini")
+    assert (await server.health())["tts"] is None
 
 
 def test_unknown_tts_is_refused_at_warm_up(monkeypatch):
@@ -102,6 +129,37 @@ def test_cost_report_prices_elevenlabs_characters(tmp_path):
     assert not r.unpriced
 
 
+def write_log(path, tts=None):
+    config_event = {"t": 0, "kind": "voice_config", "voice": "cascade", "stt": "flux-general-multi"}
+    if tts:
+        config_event["tts"] = tts
+    lines = [config_event, {"t": 60, "kind": "call_ended", "duration_secs": 60.0}]
+    path.write_text("\n".join(json.dumps(x) for x in lines))
+    return path
+
+
+def test_cost_report_keeps_kokoro_and_elevenlabs_calls_apart(tmp_path):
+    old = call_costs.report(write_log(tmp_path / "old.jsonl"))
+    kokoro = call_costs.report(write_log(tmp_path / "k.jsonl", "kokoro:ef_dora"))
+    b2 = call_costs.report(
+        write_log(tmp_path / "e.jsonl", "elevenlabs:eleven_flash_v2_5:AbCdEf123")
+    )
+    # Logs from before B2 have no tts field: they spoke with Kokoro.
+    assert old.label == kokoro.label == "cascade:flux-general-multi+kokoro"
+    assert b2.label == "cascade:flux-general-multi+elevenlabs"
+    table = "\n".join(call_costs.group_table([old, kokoro, b2]))
+    assert "+kokoro" in table and "+elevenlabs" in table
+
+
+def test_bench_cap_counts_hosted_speech():
+    kokoro = voice_bench.expected_usd({"voice": "cascade", "tts": "kokoro"})
+    b2 = voice_bench.expected_usd({"voice": "cascade", "tts": "elevenlabs"})
+    assert kokoro == voice_bench.EXPECTED_USD_PER_CALL["cascade"]
+    assert b2 == pytest.approx(kokoro + voice_bench.EXPECTED_TTS_CHARS_PER_CALL * 40.0 / 1e6)
+    # A server older than this change reports no tts.
+    assert voice_bench.expected_usd({"voice": "gemini"}) == 0.05
+
+
 def pcm(seconds=0.5, rate=24000):
     t = np.arange(int(seconds * rate)) / rate
     tone = 0.3 * np.sin(2 * np.pi * 220 * t)
@@ -145,6 +203,52 @@ def test_request_asks_for_24k_pcm_with_the_language(monkeypatch):
     assert seen["key"] == "k"
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.HTTPError("https://x", 401, "Unauthorized", {"xi-api-key": "sk_secret"}, None),
+        urllib.error.URLError("no route"),
+    ],
+)
+def test_request_errors_never_carry_the_key(monkeypatch, error):
+    def urlopen(req, timeout):
+        raise error
+
+    monkeypatch.setattr(elevenlabs.urllib.request, "urlopen", urlopen)
+    with pytest.raises(RuntimeError) as exc:
+        elevenlabs.request("Hola", "es", "AbCdEf123", "eleven_flash_v2_5", "sk_secret")
+    assert "sk_secret" not in str(exc.value)
+    assert exc.value.__cause__ is None and exc.value.__suppress_context__
+
+
+def test_request_refuses_a_malformed_key_without_showing_it(monkeypatch):
+    monkeypatch.setattr(elevenlabs.urllib.request, "urlopen", Mock())
+    with pytest.raises(ValueError) as exc:
+        elevenlabs.request("Hola", "es", "AbCdEf123", "eleven_flash_v2_5", "sk_secret\n")
+    assert "sk_secret" not in str(exc.value)
+    elevenlabs.urllib.request.urlopen.assert_not_called()
+
+
+def test_generator_refuses_without_explicit_permission(b2, monkeypatch):
+    request = Mock()
+    monkeypatch.setattr(elevenlabs, "request", request)
+    with pytest.raises(PermissionError, match="--paid"):
+        elevenlabs.render("Hola", "es", "AbCdEf123")
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("paid,expected", [("", False), ("0", False), ("yes", False), ("1", True)])
+def test_make_clips_spends_only_with_paid_1(paid, expected):
+    out = subprocess.run(
+        ["make", "-n", "-s", "clips", "VOICE_SET=elevenlabs-x", f"PAID={paid}"],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert ("--paid" in out) is expected
+
+
 @pytest.fixture
 def clip_dir(b2, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "CLINIC_DB", build_seeded_db(tmp_path))
@@ -163,22 +267,65 @@ def test_clips_script_without_spend_only_estimates(clip_dir, monkeypatch, capsys
     assert "Re-run with --paid" in capsys.readouterr().out
 
 
-def test_clips_script_builds_a_loadable_elevenlabs_set(clip_dir, monkeypatch):
+def fake_requests(monkeypatch, fail_after=None):
     calls = []
 
     def request(text, lang, voice_id, model, api_key):
-        calls.append((lang, voice_id, model, api_key))
+        if fail_after is not None and len(calls) >= fail_after:
+            raise RuntimeError("ElevenLabs refused the request: HTTP 500 Server Error")
+        calls.append((text, lang, voice_id, model, api_key))
         return pcm()
 
     monkeypatch.setattr(elevenlabs, "request", request)
+    return calls
+
+
+def total_clips():
+    return sum(len(texts) for texts in clips.PHRASES.values())
+
+
+def test_clips_script_builds_a_loadable_elevenlabs_set(clip_dir, monkeypatch):
+    calls = fake_requests(monkeypatch)
     clips_script.main(["--voice-set", "elevenlabs-abcdef123", "--paid"])
-    expected = sum(len(texts) for texts in clips.PHRASES.values())
-    assert len(calls) == expected
-    assert {c[1:] for c in calls} == {("AbCdEf123", "eleven_flash_v2_5", "test-key")}
+    assert len(calls) == total_clips()
+    assert {c[2:] for c in calls} == {("AbCdEf123", "eleven_flash_v2_5", "test-key")}
     manifest = json.loads((clip_dir / "manifest.json").read_text())
     assert manifest["generator"] == "elevenlabs"
     assert manifest["voice"] == "AbCdEf123"
-    assert len(clips.load("elevenlabs-abcdef123")) == expected
+    assert len(clips.load("elevenlabs-abcdef123")) == total_clips()
+    assert not clip_dir.with_name(clip_dir.name + ".partial").exists()
+
+
+def test_a_rebuild_with_nothing_changed_pays_for_nothing(clip_dir, monkeypatch):
+    fake_requests(monkeypatch)
+    clips_script.main(["--voice-set", "elevenlabs-abcdef123", "--paid"])
+    again = fake_requests(monkeypatch)
+    clips_script.main(["--voice-set", "elevenlabs-abcdef123", "--paid"])
+    assert again == []
+    assert len(clips.load("elevenlabs-abcdef123")) == total_clips()
+
+
+def test_a_failed_rebuild_keeps_the_set_and_its_renders(clip_dir, monkeypatch, capsys):
+    fake_requests(monkeypatch)
+    clips_script.main(["--voice-set", "elevenlabs-abcdef123", "--paid"])
+    before = {p.name: p.read_bytes() for p in clip_dir.iterdir()}
+    # A new voice for the same set name forces a full re-render.
+    monkeypatch.setattr(config, "ELEVENLABS_MODEL", "eleven_v4_turbo")
+    fake_requests(monkeypatch, fail_after=3)
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        clips_script.main(["--voice-set", "elevenlabs-abcdef123", "--paid"])
+    # The working set is untouched and still loads.
+    assert {p.name: p.read_bytes() for p in clip_dir.iterdir()} == before
+    clips.load.cache_clear()
+    assert len(clips.load("elevenlabs-abcdef123")) == total_clips()
+    # The retry reuses the three clips the failed run paid for.
+    capsys.readouterr()
+    clips_script.main(["--voice-set", "elevenlabs-abcdef123"])
+    assert f"Would generate {total_clips() - 3} of {total_clips()}" in capsys.readouterr().out
+    retry = fake_requests(monkeypatch)
+    clips_script.main(["--voice-set", "elevenlabs-abcdef123", "--paid"])
+    assert len(retry) == total_clips() - 3
+    assert json.loads((clip_dir / "manifest.json").read_text())["model"] == "eleven_v4_turbo"
 
 
 def test_clips_script_refuses_a_set_for_another_voice(clip_dir):

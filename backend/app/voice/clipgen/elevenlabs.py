@@ -7,6 +7,7 @@ model and the key come from ELEVENLABS_MODEL and ELEVENLABS_API_KEY.
 
 import io
 import json
+import urllib.error
 import urllib.request
 import wave
 
@@ -18,17 +19,40 @@ API_URL = "https://api.elevenlabs.io/v1/text-to-speech"
 RATE = 24000  # clips.load accepts mono 16-bit 24 kHz only
 
 
+def checked_key(key):
+    """The key, or a ValueError that never repeats it (it would end up in logs)."""
+    if not key:
+        raise ValueError("ELEVENLABS_API_KEY is not set in .env")
+    if not key.isascii() or not key.isprintable() or any(c.isspace() for c in key):
+        raise ValueError(
+            "ELEVENLABS_API_KEY contains spaces, line breaks or other characters a key "
+            "cannot have; copy it again into .env"
+        )
+    return key
+
+
 def request(text, lang, voice_id, model, api_key):
-    """One synthesis request: raw 16-bit mono PCM at 24 kHz."""
+    """One synthesis request: raw 16-bit mono PCM at 24 kHz.
+
+    Errors are re-raised without the request headers, so the key never reaches a
+    traceback or a log.
+    """
     body = json.dumps({"text": text, "model_id": model, "language_code": lang}).encode()
     req = urllib.request.Request(
         f"{API_URL}/{voice_id}?output_format=pcm_{RATE}",
         data=body,
-        headers={"xi-api-key": api_key, "Content-Type": "application/json"},
+        headers={"xi-api-key": checked_key(api_key), "Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=60) as response:
-        return response.read()
+    try:
+        with urllib.request.urlopen(req, timeout=60) as response:
+            return response.read()
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(
+            f"ElevenLabs refused the request: HTTP {exc.code} {exc.reason}"
+        ) from None
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"ElevenLabs could not be reached: {exc.reason}") from None
 
 
 def to_wav(pcm):
@@ -46,6 +70,13 @@ def to_wav(pcm):
     return output.getvalue()
 
 
-def render(text, lang, voice):
-    """The generator interface of contracts §6: WAV bytes for one phrase."""
-    return to_wav(request(text, lang, voice, config.ELEVENLABS_MODEL, config.ELEVENLABS_API_KEY))
+def render(text, lang, voice, *, paid=False):
+    """The generator interface of contracts §6: WAV bytes for one phrase.
+
+    Refuses unless the caller passes paid=True, the explicit permission to spend
+    credits (scripts/clips.py sets it only with --paid).
+    """
+    if not paid:
+        raise PermissionError("ElevenLabs clips spend credits: run with --paid (make … PAID=1)")
+    pcm = request(text, lang, voice, config.ELEVENLABS_MODEL, config.ELEVENLABS_API_KEY)
+    return to_wav(pcm)

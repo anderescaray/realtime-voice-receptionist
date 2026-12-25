@@ -3,8 +3,8 @@
 run:     ## start the call server on :7860
 	CLIPS_VOICE_SET=$${CLIPS_VOICE_SET-kokoro-ef_dora} uv run python -m app.server
 
-clips:   ## rebuild a clip set after make seed (PAID=1 to spend credits on a hosted voice)
-	uv run python -m scripts.clips $(if $(VOICE_SET),--voice-set $(VOICE_SET),) $(if $(PAID),--paid,)
+clips:   ## rebuild a clip set after make seed (only PAID=1 spends credits on a hosted voice)
+	uv run python -m scripts.clips $(if $(VOICE_SET),--voice-set $(VOICE_SET),) $(if $(filter 1,$(PAID)),--paid,)
 
 console: ## start the private console API on 127.0.0.1:7861
 	uv run python -m app.console_api
