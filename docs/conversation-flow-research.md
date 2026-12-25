@@ -265,10 +265,47 @@ The seven failed cases were rerun with the same Haiku caller and brain and
 Sonnet judge. Five passed immediately. The next two runs on information and
 rescheduling scored 0/2 and 1/2. With a brief overview of upcoming dates for
 a verified patient moving one of several visits, the remaining move passed
-1/1. This covers the earlier failures individually. There is no single green
-30-case run on the final revision. Treat the full suite as outstanding.
-The cumulative estimate for voice experiments and text evals, including
-failed reserves, is $4.934948.
+1/1. The cumulative estimate at that point was $4.934948.
+
+## Final review
+
+An independent review found these problems, now fixed with regression tests:
+
+- Speech over a progress line dropped the reply but not the staged change, so
+  the next "vale" could save an appointment whose read-back nobody heard. A
+  marker now travels in the audio queue ahead of each hand-off's reply. A yes
+  only saves a change whose read-back started to play. Otherwise the code reads
+  it back again.
+- A pause inside a reply lost its first half on the way to the brain.
+- "Yes, and where are you?" only got the receipt.
+- A valid second alternative, or a date given as context, could be replaced.
+- A lost audio event could hold the call open past the cap. The drain is now
+  bounded (27 s for the reply, then the closing plus 15 s).
+- "Hola, buenas tardes" over the greeting triggered a second hello.
+- A number said without "más" ("cuatro cuatro, dos cero...") was refused.
+- The visit overview for a move was lost when the caller gave the new week in
+  a later turn, and offers ignored an unknown time of day.
+
+One capped live cancellation ran on the audio marker before the last text
+changes: 54.7 s, 4 turns, 1 hold, longest silence 2.05 s, heard p50 1469 /
+p90 1972 ms (n = 4 answered, overlap 0%, 0 unanswered). One yes saved it after
+a read-back that followed a hold line. The booking was not repeated on the
+final revision.
+
+| Text run, 30 scenarios once each | Passed | USD |
+|---|---:|---:|
+| After the review fixes | 26/30 | 0.427020 |
+| After the overview, time-of-day and grade-order changes | 29/30 | 0.429822 |
+
+The first run passed every deterministic check. In two of its four failures the
+judge's own reason said the criterion was met: the structured output made it
+write the verdict before the reason. It now writes the reason first. The
+rubric, scenarios, models and thresholds did not change. The second run's
+failure was the phone number above. That scenario then passed on its own.
+Between the runs, the move scenario passed a focused check, and the
+new-patient one ran out of its small budget before grading. **There is still no
+single 30/30 run on the final revision.** Scenarios ran in parallel groups. The
+cumulative estimate is $5.876296 of the approved $6.
 
 ## Browser listening check
 
