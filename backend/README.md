@@ -12,8 +12,12 @@ absences to another Monday. Every patient and phone number in the seed is synthe
 
 ```bash
 cp ../.env.example ../.env   # fill in DEEPGRAM_API_KEY and ANTHROPIC_API_KEY
-make run                     # http://localhost:7860
+HOST=127.0.0.1 TURNSTILE_DISABLED=1 CALLS_PER_VISITOR_PER_DAY=0 make run
 ```
+
+For local browser tests and the bench, the command above binds to loopback and
+disables Turnstile and the daily quota. Never expose this server through a public proxy.
+A zero quota requires both settings. The call duration cap and provider charges still apply.
 
 From WSL, open `http://localhost:7860` in Chrome on Windows. The page shows your
 microphone level, the agent's level and the latency you hear on every turn. The first
@@ -40,7 +44,7 @@ sent to improve its products, so test it with the scripted callers only.
 Every call writes `data/calls/<call_id>.jsonl`: transcript, usage and latency per turn.
 
 ```bash
-make run                                                   # in one terminal
+HOST=127.0.0.1 TURNSTILE_DISABLED=1 CALLS_PER_VISITOR_PER_DAY=0 make run
 uv run python -m scripts.voice_bench --calls 5 --max-usd 0.10   # scripted Spanish callers
 make costs                                                 # latency by stage and $/min
 ```

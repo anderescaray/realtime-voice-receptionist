@@ -1,9 +1,9 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
-from app import config, server, voice
+from app import admission, config, server, voice
 from app.voice import none
 from tests.session_fixtures import make_session, read_events
 
@@ -30,11 +30,14 @@ async def test_offer_language(monkeypatch, tmp_path, data, expected):
     monkeypatch.setattr(server.webrtc, "handle_web_request", accept)
     monkeypatch.setattr(server, "run_call", AsyncMock())
     monkeypatch.setattr(server, "ACTIVE", {})
+    monkeypatch.setattr(server, "limit", admission.DailyLimit())
+    monkeypatch.setattr(config, "TURNSTILE_DISABLED", True)
+    request = Mock(client=SimpleNamespace(host="192.0.2.1"))
     body = {"sdp": "fake", "type": "offer"}
     if data is not None:
         body["request_data"] = data
-    assert (await server.offer(body))["call_id"] == session.call_id
-    start.assert_called_once_with(voice=config.VOICE, channel="browser", language=expected)
+    assert (await server.offer(body, request))["call_id"] == session.call_id
+    start.assert_called_once_with(now=ANY, voice=config.VOICE, channel="browser", language=expected)
 
 
 async def test_startup(monkeypatch):

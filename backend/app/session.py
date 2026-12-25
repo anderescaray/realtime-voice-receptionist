@@ -395,6 +395,8 @@ class CallSession:
         `last_caller_text` is updated whenever a `transcript` event with
         `role: "caller"` and without `echo: true` is written (contracts §5.2, §7.7).
         """
+        if kind == "call_cap_reached" and "call_cap" in self._flags:
+            return
         t = round(self.elapsed(), 3)
         event = {"t": t, "kind": kind, **data}
         with self.log_path.open("a", encoding="utf-8") as f:
