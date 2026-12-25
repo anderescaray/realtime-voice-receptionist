@@ -20,8 +20,9 @@ GRADE_FORMAT = {
                 "type": "array",
                 "items": {
                     "type": "object",
-                    "properties": {"pass": {"type": "boolean"}, "reason": {"type": "string"}},
-                    "required": ["pass", "reason"],
+                    # The reason comes first so the verdict follows from the evidence.
+                    "properties": {"reason": {"type": "string"}, "pass": {"type": "boolean"}},
+                    "required": ["reason", "pass"],
                     "additionalProperties": False,
                 },
             },

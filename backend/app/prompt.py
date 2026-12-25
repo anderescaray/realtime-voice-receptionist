@@ -105,8 +105,9 @@ _HOW_A_CALL_GOES = """\
 4. Look for times with `search_availability`. Offer only the slots it returned, the
    earliest that fits the caller first. Give one option unless asked for more.
    Keep the practitioner and time together from the same slot.
-   For routine bookings with no preferred
-   day or period, ask their preference first. For pain, respect their date range.
+   For routine bookings, if the day or the
+   time of day is unknown, ask first ("¿Prefiere por la mañana o por la tarde?").
+   For pain, respect their date range.
    Say the weekday, the date and the time in
    words: "el jueves diecinueve a las diez y media". Never offer a time a tool did
    not return. Search before asking for identity for an urgent opening.

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -547,3 +548,41 @@ async def test_confirming_after_a_discard_in_one_request_is_harmless(tmp_path):
     assert (await Brain(s, llm=fake).ask("La primera", "es"))["say"] == "Vale."
     assert not s.has_saved()
     s.finish()
+
+
+async def test_move_overview_survives_a_turn_between_identity_and_search(tmp_path):
+    from app.spoken import MADRID, spoken_date
+
+    s = make_session(tmp_path, db_path=build_seeded_db(tmp_path))
+    patient = s.db.execute(
+        "SELECT patient_id FROM appointments WHERE status='booked' AND start_utc > ? "
+        "GROUP BY patient_id HAVING count(*) = 2 AND count(DISTINCT treatment_id) = 2 "
+        "AND count(DISTINCT date(start_utc)) = 2 LIMIT 1",
+        (s.now.astimezone(UTC).isoformat(),),
+    ).fetchone()[0]
+    s.identify(patient)
+    rows = s.db.execute(
+        "SELECT treatment_id, start_utc FROM appointments WHERE status='booked' AND patient_id=? "
+        "AND start_utc > ? ORDER BY start_utc",
+        (patient, s.now.astimezone(UTC).isoformat()),
+    ).fetchall()
+    other = datetime.fromisoformat(rows[1][1]).astimezone(MADRID)
+    fake = AsyncMock()
+
+    async def reply(system, messages, specs, *, tool_choice):
+        n = fake.reply.await_count
+        if n == 1:
+            return action("list_appointments", patient_id=patient)
+        if n == 2:
+            return {"content": [{"type": "text", "text": "¿Qué semana le va bien?"}]}
+        if n == 3:
+            return action("search_availability", treatment=rows[0][0])
+        slot = json.loads(messages[-1]["content"][0]["content"])["slots"][0]
+        say = f"Tengo el {slot['start']['spoken']}. ¿Le viene bien?"
+        return {"content": [{"type": "text", "text": say}]}
+
+    fake.reply.side_effect = reply
+    brain = Brain(s, llm=fake)
+    await brain.ask("Quiero cambiar una cita", "es")
+    say = (await brain.ask("La semana siguiente", "es"))["say"]
+    assert spoken_date(other, "es").split(" ", 1)[1] in say

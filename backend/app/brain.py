@@ -85,6 +85,7 @@ class Brain:
         self._lock = asyncio.Lock()
         self._system = None
         self._readback: Readback | None = None
+        self._visits = []
         self._listed_visits = False
         # The staged change whose read-back reached the caller, and the request that
         # carried the last reply. The voice adds a request to `undelivered` when the
@@ -155,7 +156,6 @@ class Brain:
         prior_answer = None
         retried_empty = False
         offer_slots = []
-        visits = []
         phrase = None
         while True:
             reply = await self.llm.reply(
@@ -190,10 +190,15 @@ class Brain:
                 if not say:
                     raise ValueError("empty brain reply")
                 if offer_slots and not phrase and not self.session.emergency_referred:
-                    existing = tuple(datetime.fromisoformat(v["start"]["iso"]) for v in visits)
+                    existing = tuple(
+                        datetime.fromisoformat(v["start"]["iso"]) for v in self._visits
+                    )
                     checked = checked_offer(say, offer_slots, self.session.language, existing)
-                    if visits and not self._listed_visits:
-                        checked = move_dates(checked, visits, offer_slots, self.session.language)
+                    # The caller often gives the new week a turn after identifying.
+                    if self._visits and not self._listed_visits:
+                        checked = move_dates(
+                            checked, self._visits, offer_slots, self.session.language
+                        )
                         self._listed_visits = True
                     if checked != say:
                         say = checked
@@ -290,7 +295,7 @@ class Brain:
                     if result.get("ok"):
                         name = call["name"]
                         if name == "list_appointments":
-                            visits = result["appointments"]
+                            self._visits = result["appointments"]
                         if name == "search_availability":
                             # Parallel searches can each supply one alternative.
                             offer_slots = [*result["slots"], *offer_slots]
@@ -316,6 +321,7 @@ class Brain:
                             )
                         if name == "confirm_pending":
                             self._readback = None
+                            self._visits = []
                             # "Yes, and where are you?" still needs an answer.
                             # Gemini's transcript can land while the save waits for it.
                             late = self.session.last_caller_text
