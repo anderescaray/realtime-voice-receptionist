@@ -1,6 +1,9 @@
-"""VOICE=cascade: option B. Deepgram transcribes, Claude answers, Kokoro speaks locally.
+"""VOICE=cascade: option B. Deepgram transcribes, Claude answers, a TTS voice speaks.
 
-    caller audio -> VAD -> Deepgram STT -> Claude (Haiku) -> Kokoro TTS -> caller
+    caller audio -> VAD -> Deepgram STT -> Claude (Haiku) -> TTS -> caller
+
+CASCADE_TTS picks the voice: "kokoro" runs locally for free (option B), "elevenlabs"
+streams from ElevenLabs over a WebSocket (option B2).
 
 Every turn logs `latency`: seconds from when the caller actually stopped talking
 (the VAD's stop time minus its silence window) to the first agent audio leaving
@@ -22,6 +25,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.services.anthropic.llm import AnthropicLLMService
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.stt import DeepgramSTTService
+from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.services.kokoro.tts import KokoroTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport
@@ -67,15 +71,50 @@ def make_stt():
     )
 
 
-def make_tts() -> KokoroTTSService:
+TTS_ENGINES = ("kokoro", "elevenlabs")
+
+
+def tts_engine() -> str:
+    engine = config.CASCADE_TTS
+    if engine not in TTS_ENGINES:
+        raise ValueError(f"CASCADE_TTS must be one of {', '.join(TTS_ENGINES)}, not {engine!r}")
+    return engine
+
+
+def tts_label() -> str:
+    """The voice as logged in voice_config, e.g. "elevenlabs:eleven_flash_v2_5:<voice id>"."""
+    if tts_engine() == "elevenlabs":
+        return f"elevenlabs:{config.ELEVENLABS_MODEL}:{config.ELEVENLABS_VOICE_ID}"
+    return f"kokoro:{config.KOKORO_VOICE}"
+
+
+def tts_price_model() -> str:
+    """The row scripts/call_costs.py prices synthesised characters with."""
+    if tts_engine() == "elevenlabs":
+        return f"elevenlabs-{config.ELEVENLABS_MODEL}"
+    return "kokoro-local"
+
+
+def make_tts():
+    if tts_engine() == "elevenlabs":
+        if not config.ELEVENLABS_API_KEY:
+            raise ValueError("CASCADE_TTS=elevenlabs needs ELEVENLABS_API_KEY in .env")
+        # No language: the model reads Spanish and English replies in the same voice.
+        return ElevenLabsTTSService(
+            api_key=config.ELEVENLABS_API_KEY,
+            settings=ElevenLabsTTSService.Settings(
+                voice=config.ELEVENLABS_VOICE_ID, model=config.ELEVENLABS_MODEL
+            ),
+        )
     return KokoroTTSService(
         settings=KokoroTTSService.Settings(voice=config.KOKORO_VOICE, language=Language.ES)
     )
 
 
 def warm_up() -> None:
-    """Download and load the Kokoro model before the first call (blocking)."""
-    make_tts()
+    """Load the local Kokoro model before the first call (blocking). ElevenLabs needs none."""
+    if tts_engine() == "kokoro":
+        make_tts()
 
 
 async def run_call(transport: BaseTransport, session: CallSession) -> None:
@@ -89,7 +128,7 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
         if config.DEEPGRAM_MODEL.startswith("flux")
         else config.DEEPGRAM_LANGUAGE,
         llm=config.ANTHROPIC_MODEL,
-        tts=f"kokoro:{config.KOKORO_VOICE}",
+        tts=tts_label(),
     )
     stt = make_stt()
     llm = ClinicLLM(
@@ -126,5 +165,7 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
         session,
         pipeline,
         aggregators,
-        usage=UsageLogger(session, service="llm", model=config.ANTHROPIC_MODEL),
+        usage=UsageLogger(
+            session, service="llm", model=config.ANTHROPIC_MODEL, tts_model=tts_price_model()
+        ),
     )

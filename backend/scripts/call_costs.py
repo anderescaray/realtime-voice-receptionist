@@ -48,8 +48,15 @@ S2S_PER_MIN = {
     "gpt-live-1": 0.05,
 }
 
-# Kokoro runs on our own machine: no per-call charge.
-TTS_PER_MCHAR = {"kokoro-local": 0.0}
+# Synthesised characters, US$ per million. Kokoro runs on our own machine: no per-call
+# charge. ElevenLabs Flash/Turbo: API list price per 1K characters, 2026-12-25 ($0.04).
+# On a subscription the plan's monthly credits cover it until they run out, so this is
+# what a call costs once the plan is used up, or on a pay-as-you-go API account.
+TTS_PER_MCHAR_AS_OF = "2026-12-25"
+TTS_PER_MCHAR = {
+    "kokoro-local": 0.0,
+    "elevenlabs-eleven_flash_v2_5": 40.0,
+}
 
 
 # Server stages, in pipeline order, as the latency breakdown names them.
@@ -59,7 +66,7 @@ STAGES = [
     ("turn_detection", "turn decision"),
     ("llm_inference", "Claude to first text"),
     ("sentence_aggregation", "first sentence complete"),
-    ("speech_synthesis", "Kokoro first audio"),
+    ("speech_synthesis", "TTS first audio"),
     ("output_transport", "output transport"),
     ("pipeline", "pipeline hops"),
 ]

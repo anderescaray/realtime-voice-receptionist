@@ -25,6 +25,12 @@ DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "flux-general-multi")
 DEEPGRAM_LANGUAGE = os.getenv("DEEPGRAM_LANGUAGE", "multi")  # Nova only
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
 KOKORO_VOICE = os.getenv("KOKORO_VOICE", "ef_dora")
+# The cascade's voice: "kokoro" (local, free) or "elevenlabs" (hosted, option B2).
+CASCADE_TTS = os.getenv("CASCADE_TTS", "kokoro")
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")
+# A Castilian Spanish voice made for customer support; any library voice id works.
+ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "F0l0zg5A8H7I6s7HBQb9")
+ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "eleven_flash_v2_5")
 
 # Speech-to-speech, option A1 (Gemini Live on the Gemini API).
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-live")
