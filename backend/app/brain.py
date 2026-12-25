@@ -18,6 +18,7 @@ from app.confirmation import (
     correcting_registration,
     move_dates,
     receipt,
+    registration_question,
     was_read,
 )
 from app.session import CallSession
@@ -221,6 +222,7 @@ class Brain:
                 },
             ]
             direct = None
+            read_back = False  # built by code from the pending change
             prior_answer = None
             # A combined registration and booking ends with the same trusted
             # summary as two separate tool calls. Do not speak over errors,
@@ -239,9 +241,17 @@ class Brain:
                     unread = pending and pending.operation_key != self._read_key
                     if call["name"] == "confirm_pending" and (staged_here or unread):
                         entry["content"] = "Read the pending change and wait for a new caller turn."
-                        if self._staged and not phrase:
+                        if phrase:
+                            pass
+                        elif pending.kind == "register":
+                            direct = registration_question(
+                                pending.new_patient, self.session.language
+                            )
+                            read_back = True
+                        elif self._staged:
                             direct = self._staged.question(None, self.session)
                             self._readback = self._staged
+                            read_back = True
                         continue
                     if phone and call["name"] == "take_message":
                         # A missing area code can still pass E.164 validation.
@@ -312,6 +322,7 @@ class Brain:
                             terminal = terminal and "?" not in asked + (late.text if late else "")
                         if terminal and call is calls[-1] and not phrase and not switch:
                             direct = self._spoken_result(name, result)
+                            read_back = bool(direct) and name != "confirm_pending"
                     else:
                         terminal = False
                     content = json.dumps(result, ensure_ascii=False)
@@ -321,6 +332,8 @@ class Brain:
                 entry.pop("is_error")
 
             if direct:
+                if read_back and self.session.pending:
+                    self._read_key = self.session.pending.operation_key
                 self.history = [*messages, {"role": "assistant", "content": direct}]
                 return {"say": direct, "phrase": phrase}
 

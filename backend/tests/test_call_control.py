@@ -340,18 +340,40 @@ async def test_after_the_hello_reply_ends_the_next_answer_is_heard(call):
     gate.push_frame.assert_awaited_once()
 
 
-@pytest.mark.parametrize("stage", ["hold", "silent", "speaking", "done"])
-async def test_speech_before_the_reply_marks_it_unheard(call, stage):
-    c = call
-    lost = Mock()
-    if stage == "hold":
-        await c.hold("cita", 0)
-    c.expecting_reply()
-    c.unspoken = lost
-    if stage in ("speaking", "done"):
-        await deliver(c, BotStartedSpeakingFrame())
-    if stage == "done":
-        await deliver(c, BotStoppedSpeakingFrame())
-    await deliver(c, VADUserStartedSpeakingFrame())
-    assert lost.called == (stage in ("hold", "silent"))
-    assert c.unspoken is None
+async def test_a_reply_counts_as_heard_only_when_its_sound_leaves(call):
+    from app.voice.control import ReplyStarted
+    from app.voice.playout import ModelPlayout
+
+    gate = ModelPlayout(call)
+    gate.opening = False
+    gate.push_frame = AsyncMock()
+    frame = TTSAudioRawFrame(audio=b"\x00\x10" * 480, sample_rate=24000, num_channels=1)
+
+    async def speak():
+        heard = Mock()
+        call.on_reply = heard
+        for _ in range(3):
+            await gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+        queued = [c.args[0] for c in call.output.queue_frame.await_args_list]
+        (marker,) = [f for f in queued if isinstance(f, ReplyStarted) and f.on_reply is heard]
+        assert marker.interruptible and not heard.called
+        return heard, marker
+
+    # Behind a hold clip or not, speech first means it was never heard.
+    await call.hold("cita", 0)
+    heard, marker = await speak()
+    await deliver(call, VADUserStartedSpeakingFrame())
+    await deliver(call, marker)
+    heard.assert_not_called()
+    heard, marker = await speak()
+    await deliver(call, marker)
+    heard.assert_called_once()
+    await deliver(call, VADUserStartedSpeakingFrame())
+    heard.assert_called_once()
+
+
+async def test_a_cancelled_clip_leaves_nothing_playing(call):
+    call.output.queue_frame.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await call.play("hold")
+    assert not call.playing and not call.transcripts.agent

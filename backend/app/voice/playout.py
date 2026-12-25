@@ -18,6 +18,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from app.negatives import normalise_words
+from app.voice.control import ReplyStarted
 
 SPEECH = (
     OutputAudioRawFrame,
@@ -49,6 +50,7 @@ class ModelPlayout(FrameProcessor):
         self.pending = []
         self.just_hello = False
         self.silent_seconds = 1.0
+        self.marked = None
 
     def caller_said(self, text):
         if self.opening:
@@ -100,4 +102,9 @@ class ModelPlayout(FrameProcessor):
             if self.opening:
                 self.pending.append(frame)
                 return
+            on_reply = self.control.on_reply
+            if on_reply and on_reply is not self.marked and isinstance(frame, OutputAudioRawFrame):
+                self.marked = on_reply
+                # Queued on the output itself, so the observer sees it leave there.
+                await self.control.output.queue_frame(ReplyStarted(on_reply))
         await self.push_frame(frame, direction)

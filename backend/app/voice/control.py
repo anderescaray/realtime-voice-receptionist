@@ -3,6 +3,7 @@
 import asyncio
 import re
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -10,6 +11,7 @@ from loguru import logger
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    DataFrame,
     InterruptionFrame,
     LLMRunFrame,
     TranscriptionFrame,
@@ -57,6 +59,14 @@ def hold_delay(request: str, silence: float) -> float:
 
 
 @dataclass
+class ReplyStarted(DataFrame):
+    """Travels in the audio queue just ahead of a hand-off's reply, so it comes out
+    when the caller starts to hear it and is dropped with it on barge-in."""
+
+    on_reply: Callable[[], None]
+
+
+@dataclass
 class Playback:
     phrase: str
     language: str
@@ -84,7 +94,7 @@ class CallControl(BaseObserver):
         self.warned = False
         self.cascade_wait = None
         self.supports_nudge = False
-        self.unspoken = None  # marks the last hand-off's reply as never heard
+        self.on_reply = None  # called once the last hand-off's reply is heard
 
     def bind(self, session, output, context, worker, transcripts):
         self.session, self.output, self.context = session, output, context
@@ -152,13 +162,13 @@ class CallControl(BaseObserver):
         marker.interruptible = False
         now = self.session.elapsed()
         self.playing[marker.id] = Playback(phrase_id, language, clip, now)
-        self.transcripts.agent.append((now, clip.text))
         try:
             await self.output.queue_frame(audio)
             await self.output.queue_frame(marker)
-        except Exception:
+        except BaseException:
             self.playing.pop(marker.id, None)
             raise
+        self.transcripts.agent.append((now, clip.text))
 
     def played(self, playback):
         now = self.session.elapsed()
@@ -201,6 +211,11 @@ class CallControl(BaseObserver):
             self.played(playback)
             if playback.phrase == "greeting" and self.playout:
                 await self.playout.release()
+        elif isinstance(frame, ReplyStarted):
+            if self.on_reply is frame.on_reply:
+                self.on_reply()
+                self.on_reply = None
+                self.expect_reply_until = 0
         elif isinstance(frame, BotStartedSpeakingFrame):
             self.bot = True
             if not self.playing:
@@ -216,12 +231,7 @@ class CallControl(BaseObserver):
             if self.playout:
                 self.playout.just_hello = False
             self.turn += 1
-            # Clips and model speech share one queue, so a reply behind a clip,
-            # or still being generated, has not reached the caller.
-            waiting = not self.bot and self.session.elapsed() < self.expect_reply_until
-            if self.unspoken and (self.playing or waiting):
-                self.unspoken()
-            self.unspoken = None
+            self.on_reply = None
             self.silence_since = None
             self.expect_reply_until = 0
             if any(p.phrase not in clips.PROTECTED for p in self.playing.values()):

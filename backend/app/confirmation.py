@@ -16,6 +16,13 @@ _SEARCHED_FROM = re.compile(r"^\W*(?:desde|a partir del?|from|starting|after)\b[
 
 def was_read(pending, say: str) -> bool:
     """Whether a reply states the pending change's own date or time, and no other."""
+    if patient := pending.new_patient:
+        # "Julio" and "Domingo" are names here, not dates.
+        names = normalise_words(" ".join(filter(None, (patient.first, patient.last1))))
+        if pending.kind == "register":
+            return set(names) <= set(normalise_words(say))
+        for name in filter(None, (patient.first, patient.last1, patient.last2)):
+            say = re.sub(rf"\b{re.escape(name)}\b", " ", say)
     if change := pending.booking or pending.move:
         allowed = (change.end,)
         if pending.move:
@@ -23,7 +30,14 @@ def was_read(pending, say: str) -> bool:
         return check_readback(change.start, [say], allowed) is None
     if change := pending.cancel:
         return check_readback(change.seen_start, [say], (change.seen_end,)) is None
-    return True
+    return False
+
+
+def registration_question(patient, language: str) -> str:
+    name = " ".join(filter(None, (patient.first, patient.last1, patient.last2)))
+    if language == "es":
+        return f"Doy de alta a {name}. ¿Lo guardo?"
+    return f"I'll register {name}. Shall I save it?"
 
 
 def _option_matches(option: str, slots: list[dict], existing: tuple[datetime, ...]) -> bool:

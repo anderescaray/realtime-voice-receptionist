@@ -417,8 +417,10 @@ async def test_a_readback_lost_to_barge_in_cannot_be_confirmed(tmp_path):
     await asyncio.gather(*s.brain_tasks)
     assert s.pending
     await ask("Perdone, ¿dónde están?")
+    s.control.on_reply()
     assert "before hearing your last reply" in str(fake.reply.call_args.args[1])
     await ask("Vale, perfecto")
+    s.control.on_reply()
     assert s.pending and not s.has_saved()
     readback = [e["say"] for e in read_events(s) if e["kind"] == "brain_reply"][-1]
     from app.confirmation import was_read
@@ -501,4 +503,34 @@ async def test_a_late_question_next_to_the_yes_is_answered(tmp_path):
     await asyncio.sleep(0.05)
     s.log("transcript", role="caller", text="Sí, por favor. ¿Y dónde están?")
     assert "Mayor" in (await save)["say"] and s.has_saved()
+    s.finish()
+
+
+@pytest.mark.parametrize("name", ["Julio", "Domingo", "Laura"])
+@pytest.mark.parametrize("alone", [True, False])
+async def test_a_registration_is_read_back_and_a_yes_never_loops(tmp_path, name, alone):
+    from app import tools
+    from tests.session_fixtures import find_bookable_slot
+
+    s = make_session(tmp_path, db_path=build_seeded_db(tmp_path), voice="gemini")
+    slot = find_bookable_slot(s.db, now=s.now)
+    patient = {"first": name, "last1": "Abril", "dob": "2004-08-29", "phone": "+442079460901"}
+    await tools.call_tool(s, "find_patient", {"name": f"{name} Abril", "dob": patient["dob"]})
+    book = action("book", slot_id=s.offer_slot(slot), patient_id="p_new1", treatment=slot.treatment)
+    fake = AsyncMock()
+    fake.reply.side_effect = [
+        action("register_patient", **patient),
+        ANSWER if alone else book,
+        *[action("confirm_pending")] * 2,
+    ]
+    brain = Brain(s, llm=fake)
+    say = (await brain.ask("Soy nueva", "es"))["say"]
+    s.log("transcript", role="caller", text="Sí")
+    if alone:
+        say = (await brain.ask("Sí", "es"))["say"]
+        assert not s.has_saved()
+        s.log("transcript", role="caller", text="Sí")
+    assert name in say
+    await brain.ask("Sí", "es")
+    assert s.has_saved()
     s.finish()

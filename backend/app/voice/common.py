@@ -60,7 +60,7 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
                 task = asyncio.create_task(brain.ask(request, language))
                 session.brain_tasks.add(task)
                 task.add_done_callback(session.brain_tasks.discard)
-                # Undelivered until the voice has the reply. If the caller speaks
+                # Undelivered until its first sound plays. If the caller speaks
                 # first, the work goes on but its reply is lost.
                 brain.undelivered.add(task)
                 done, _ = await asyncio.wait({task}, timeout=control.delay(original))
@@ -73,10 +73,9 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
         except Exception as exc:
             result = unavailable(session, language, exc)
         control.expecting_reply()
+        if task and control.turn == turn and not control.caller:
+            control.on_reply = lambda: brain.undelivered.discard(task)
         await params.result_callback(result)
-        if task:
-            brain.undelivered.discard(task)
-            control.unspoken = lambda: brain.undelivered.add(task)
 
     return FunctionSchema(
         name="ask_clinic",
