@@ -475,6 +475,9 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _PHONE_STRIP_RE = re.compile(r"[\s.\-()]")
 _E164_RE = re.compile(r"^\+[0-9]{8,15}$")
 _ES_LOCAL_RE = re.compile(r"^[6789][0-9]{8}$")
+# A country code said without "plus": Spanish, or British without its leading 0. The
+# exact lengths keep a misheard Spanish number with extra digits out.
+_BARE_PREFIX_RE = re.compile(r"^(?:34[6789][0-9]{8}|44[1-9][0-9]{9})$")
 
 _REFUSAL_MESSAGES: dict[str, str] = {
     "unknown_treatment": (
@@ -529,6 +532,8 @@ def normalize_phone(raw: str) -> str | None:
         return cleaned
     if _ES_LOCAL_RE.fullmatch(cleaned):
         return "+34" + cleaned
+    if _BARE_PREFIX_RE.fullmatch(cleaned):
+        return "+" + cleaned
     return None
 
 
