@@ -12,7 +12,14 @@ from typing import Protocol
 from anthropic import AsyncAnthropic
 
 from app import config, tools
-from app.confirmation import Readback, checked_offer, correcting_registration, move_dates, receipt
+from app.confirmation import (
+    Readback,
+    checked_offer,
+    correcting_registration,
+    move_dates,
+    receipt,
+    was_read,
+)
 from app.session import CallSession
 
 
@@ -78,9 +85,11 @@ class Brain:
         self._system = None
         self._readback: Readback | None = None
         self._listed_visits = False
-        # The staged change whose read-back reached the voice, and the request
-        # that carried it. A request cut off by the caller never delivers its reply.
+        # The staged change whose read-back reached the caller, and the request that
+        # carried the last reply. The voice adds a request to `undelivered` when the
+        # caller spoke before its reply did.
         self._read_key = None
+        self._staged: Readback | None = None
         self._last_request = None
         self.undelivered = weakref.WeakSet()
 
@@ -91,7 +100,8 @@ class Brain:
             async with asyncio.timeout(config.BRAIN_TIMEOUT_SECS), self._lock:
                 result = await self._run(request)
                 pending = self.session.pending
-                self._read_key = pending.operation_key if pending else None
+                if pending and was_read(pending, result["say"]):
+                    self._read_key = pending.operation_key
                 self._last_request = asyncio.current_task()
         except Exception as exc:
             result = unavailable(self.session, language, exc)
@@ -117,10 +127,13 @@ class Brain:
         caller = self.session.last_caller_text
         words = caller.text if caller and caller.text in request else ""
         phone = _explicit_contact(words)
+        asked = request
+        with suppress(ValueError, KeyError, TypeError):
+            asked = json.loads(request)["current_request"]
         # Barge-in over a progress line drops the reply but not the work. The
         # caller cannot agree to a read-back they never heard.
-        unheard = self._last_request in self.undelivered
-        if unheard:
+        if self._last_request in self.undelivered:
+            self._read_key = self._readback = None
             content = (
                 "The caller spoke before hearing your last reply. Say again what matters.\n"
                 + content
@@ -223,9 +236,12 @@ class Brain:
                 if remaining:
                     remaining -= 1
                     pending = self.session.pending
-                    unread = pending and (unheard or pending.operation_key != self._read_key)
+                    unread = pending and pending.operation_key != self._read_key
                     if call["name"] == "confirm_pending" and (staged_here or unread):
                         entry["content"] = "Read the pending change and wait for a new caller turn."
+                        if self._staged and not phrase:
+                            direct = self._staged.question(None, self.session)
+                            self._readback = self._staged
                         continue
                     if phone and call["name"] == "take_message":
                         # A missing area code can still pass E.164 validation.
@@ -283,10 +299,17 @@ class Brain:
                         if name in ("register_patient", "book", "move", "cancel"):
                             staged_here = True
                             self._read_key = None
+                            self._staged = (
+                                None
+                                if name == "register_patient"
+                                else Readback.staged(self.session, result)
+                            )
                         if name == "confirm_pending":
                             self._readback = None
                             # "Yes, and where are you?" still needs an answer.
-                            terminal = terminal and "?" not in words
+                            # Gemini's transcript can land while the save waits for it.
+                            late = self.session.last_caller_text
+                            terminal = terminal and "?" not in asked + (late.text if late else "")
                         if terminal and call is calls[-1] and not phrase and not switch:
                             direct = self._spoken_result(name, result)
                     else:
@@ -329,7 +352,7 @@ class Brain:
                 )
             return answer
         if name in ("book", "move", "cancel"):
-            current = Readback.staged(self.session, result)
+            current = self._staged
             if current is not None:
                 question = current.question(self._readback, self.session)
                 self._readback = current

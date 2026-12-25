@@ -50,6 +50,7 @@ class Transcripts(BaseObserver):
         self.open_segments: list[Turn] = []
         self.tracker = redflags.RedFlagTracker()
         self._local: list[tuple[Turn, str]] = []
+        self.asked: Turn | None = None
         self.turn = Turn()
         self.audio: list[tuple[float, float | None]] = []
         self.agent: list[tuple[float, str]] = []
@@ -104,6 +105,8 @@ class Transcripts(BaseObserver):
         elif isinstance(frame, BotStartedSpeakingFrame):
             self.audio.append((now, None))
             self.turn.answered = True
+            for turn, _ in self._local:
+                turn.answered = True
         elif isinstance(frame, BotStoppedSpeakingFrame) and self.audio:
             self.audio[-1] = (self.audio[-1][0], now)
         elif isinstance(frame, TTSTextFrame):
@@ -114,6 +117,7 @@ class Transcripts(BaseObserver):
             for call in frame.function_calls:
                 if call.function_name == "ask_clinic":
                     self.turn.delegated = True
+                    self.asked = self.turn
                     if self.turn.end is not None or self.turn.start is None:
                         await self.emit_fragments(self.turn)
                     self.turn.pending.append((call.tool_call_id, now))
@@ -132,8 +136,10 @@ class Transcripts(BaseObserver):
         self._local.clear()
         prior = [text for turn, text in local if turn.answered]
         current = [text for turn, text in local if not turn.answered]
-        if self.turn.delegated and self.turn.words:
-            current.append(self.turn.words)
+        if self.asked and self.asked.words:
+            current.append(self.asked.words)
+            # A second request without new speech must not replay an old yes.
+            self.asked.words = ""
         return prior, " ".join(current)
 
     def continues_sentence(self, start: float) -> bool:

@@ -6,28 +6,34 @@ from datetime import datetime
 
 from app import clinic
 from app.negatives import normalise_words
-from app.readback import (
-    DateMention,
-    TimeMention,
-    check_readback,
-    find_mentions,
-    mention_agrees,
-)
+from app.readback import DateMention, TimeMention, check_readback, find_mentions
 from app.session import CallSession
 from app.spoken import MADRID, spoken_date, spoken_time
+
+# "From Monday the 28th, the first is ..." only gives the start of the search.
+_SEARCHED_FROM = re.compile(r"^\W*(?:desde|a partir del?|from|starting|after)\b[^,]*,", re.I)
+
+
+def was_read(pending, say: str) -> bool:
+    """Whether a reply states the pending change's own date or time, and no other."""
+    if change := pending.booking or pending.move:
+        allowed = (change.end,)
+        if pending.move:
+            allowed += (change.seen_start, change.seen_end)
+        return check_readback(change.start, [say], allowed) is None
+    if change := pending.cancel:
+        return check_readback(change.seen_start, [say], (change.seen_end,)) is None
+    return True
 
 
 def _option_matches(option: str, slots: list[dict], existing: tuple[datetime, ...]) -> bool:
     # Only interpret one start per alternative. A move can also name an
     # existing visit, which is not part of this availability result.
-    mentions = find_mentions(option)
-    times = [i for i, m in enumerate(mentions) if isinstance(m, TimeMention)]
-    if len(times) != 1:
+    offer = _SEARCHED_FROM.sub("", option)
+    if any(isinstance(m, DateMention) for m in find_mentions(offer)):
+        option = offer
+    if sum(isinstance(m, TimeMention) for m in find_mentions(option)) != 1:
         return True
-    # "From Monday the 28th, the first is Wednesday the 30th at ten": the date
-    # next to the time is the offer, an earlier one only gives context.
-    dates = [m for m in mentions[: times[0]] if isinstance(m, DateMention)]
-    offer = [*dates[-1:], mentions[times[0]]]
     words = " " + " ".join(normalise_words(option)) + " "
     named = set()
     for slot in slots:
@@ -40,14 +46,7 @@ def _option_matches(option: str, slots: list[dict], existing: tuple[datetime, ..
             named.add(name)
     return any(
         (not named or slot["practitioner_name"] in named)
-        and (
-            check_readback(datetime.fromisoformat(slot["start"]["iso"]), [option], existing) is None
-            or bool(dates)
-            and all(
-                mention_agrees(m, datetime.fromisoformat(slot["start"]["iso"]).astimezone(MADRID))
-                for m in offer
-            )
-        )
+        and check_readback(datetime.fromisoformat(slot["start"]["iso"]), [option], existing) is None
         for slot in slots
     )
 

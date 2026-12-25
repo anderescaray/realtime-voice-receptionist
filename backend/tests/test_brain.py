@@ -387,8 +387,9 @@ async def test_a_readback_lost_to_barge_in_cannot_be_confirmed(tmp_path):
     replies = iter(
         [
             book,
+            # An unrelated answer is not a read-back either.
+            {"content": [{"type": "text", "text": "Estamos en la calle Mayor."}]},
             action("confirm_pending"),
-            {"content": [{"type": "text", "text": "¿La guardo?"}]},
             action("confirm_pending"),
         ]
     )
@@ -415,9 +416,14 @@ async def test_a_readback_lost_to_barge_in_cannot_be_confirmed(tmp_path):
     gate.set()
     await asyncio.gather(*s.brain_tasks)
     assert s.pending
-    await ask("Vale, sí")
-    assert s.pending and not s.has_saved()
+    await ask("Perdone, ¿dónde están?")
     assert "before hearing your last reply" in str(fake.reply.call_args.args[1])
+    await ask("Vale, perfecto")
+    assert s.pending and not s.has_saved()
+    readback = [e["say"] for e in read_events(s) if e["kind"] == "brain_reply"][-1]
+    from app.confirmation import was_read
+
+    assert was_read(s.pending, readback) and "¿La guardo?" in readback
     await ask("Sí, guárdela")
     assert s.has_saved()
     s.finish()
@@ -473,5 +479,26 @@ def test_a_date_given_as_context_does_not_replace_a_valid_offer():
     }
     good = "Desde el lunes veintiocho, lo primero es el miércoles treinta a las diez."
     assert checked_offer(good, [slot], "es") == good
-    wrong = "Desde el lunes veintiocho, lo primero es el martes veintinueve a las diez."
-    assert checked_offer(wrong, [slot], "es") != wrong
+    good = "Desde el lunes veintiocho, tengo a las diez el miércoles treinta."
+    assert checked_offer(good, [slot], "es") == good
+    for wrong in (
+        "Desde el lunes veintiocho, lo primero es el martes veintinueve a las diez.",
+        "A partir del lunes veintiocho, a las diez.",
+        "Tengo el martes veintinueve y el miércoles treinta a las diez.",
+        "El miércoles treinta a las diez, en noviembre.",
+    ):
+        assert checked_offer(wrong, [slot], "es") != wrong
+
+
+async def test_a_late_question_next_to_the_yes_is_answered(tmp_path):
+    s, book = booked(tmp_path)
+    fake = AsyncMock()
+    answer = {"content": [{"type": "text", "text": "Reservada. En la calle Mayor."}]}
+    fake.reply.side_effect = [book, action("confirm_pending"), answer]
+    brain = Brain(s, llm=fake)
+    await brain.ask("La primera", "es")
+    save = asyncio.create_task(brain.ask("Sí", "es"))
+    await asyncio.sleep(0.05)
+    s.log("transcript", role="caller", text="Sí, por favor. ¿Y dónde están?")
+    assert "Mayor" in (await save)["say"] and s.has_saved()
+    s.finish()

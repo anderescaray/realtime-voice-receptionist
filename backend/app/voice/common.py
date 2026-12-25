@@ -4,6 +4,7 @@ import asyncio
 import json
 from dataclasses import replace
 
+from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.frames.frames import LLMRunFrame, MetricsFrame, VADUserStoppedSpeakingFrame
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTSUsageMetricsData
@@ -37,6 +38,7 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
             await params.result_callback({"say": "", "phrase": "cap_close"})
             return
         language = session.language
+        task = None
         try:
             args = params.arguments
             language = args["language"]
@@ -58,19 +60,23 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
                 task = asyncio.create_task(brain.ask(request, language))
                 session.brain_tasks.add(task)
                 task.add_done_callback(session.brain_tasks.discard)
-                try:
-                    done, _ = await asyncio.wait({task}, timeout=control.delay(original))
-                    if not done and not task.done():
+                # Undelivered until the voice has the reply. If the caller speaks
+                # first, the work goes on but its reply is lost.
+                brain.undelivered.add(task)
+                done, _ = await asyncio.wait({task}, timeout=control.delay(original))
+                if not done and not task.done():
+                    try:
                         await control.hold(original, turn)
-                    result = await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    # The caller spoke first. The work goes on, its reply is lost.
-                    brain.undelivered.add(task)
-                    raise
+                    except Exception:
+                        logger.exception("progress line failed")
+                result = await asyncio.shield(task)
         except Exception as exc:
             result = unavailable(session, language, exc)
         control.expecting_reply()
         await params.result_callback(result)
+        if task:
+            brain.undelivered.discard(task)
+            control.unspoken = lambda: brain.undelivered.add(task)
 
     return FunctionSchema(
         name="ask_clinic",

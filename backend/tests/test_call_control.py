@@ -288,11 +288,18 @@ async def test_more_speech_under_way_is_not_just_a_hello(call):
 async def test_stuck_audio_cannot_keep_a_call_open_past_the_cap(call, monkeypatch):
     from app.voice import control
 
-    monkeypatch.setattr(control, "DRAIN_SPEECH_SECS", -100)
-    # No stop event for the model's speech, and no end marker for the closing.
+    monkeypatch.setattr(config, "BRAIN_TIMEOUT_SECS", 0)
+    monkeypatch.setattr(control, "DRAIN_SPEECH_SECS", 0.1)
+    # No stop event for the model's speech, and no end marker for an old clip.
     await deliver(call, BotStartedSpeakingFrame())
+    await call.play("hold")
+    (old,) = call.playing
     call.session.elapsed.return_value = config.MAX_CALL_SECS
-    await asyncio.wait_for(call.tick(), 2)
+    ending = asyncio.create_task(call.tick())
+    await asyncio.sleep(0.25)
+    assert old not in call.playing and len(call.playing) == 1 and not call.ended
+    await drain(call)
+    await asyncio.wait_for(ending, 1)
     call.worker.cancel.assert_awaited_once()
     assert call.ended
 
@@ -303,7 +310,7 @@ async def test_a_failed_recording_neither_stops_the_timer_nor_the_hangup(call, m
     watch = asyncio.create_task(call.watch())
     await asyncio.sleep(0.02)
     assert call.warned and not watch.done()
-    call.playing.clear()
+    assert not call.playing
     call.session.elapsed.return_value = config.MAX_CALL_SECS
     await asyncio.wait_for(watch, 2)
     call.worker.cancel.assert_awaited_once()
@@ -313,3 +320,38 @@ async def test_no_half_minute_warning_when_only_seconds_are_left(call):
     call.session.elapsed.return_value = config.MAX_CALL_SECS - 5
     await call.tick()
     assert not call.warned and not call.playing
+
+
+async def test_after_the_hello_reply_ends_the_next_answer_is_heard(call):
+    from pipecat.frames.frames import LLMFullResponseEndFrame
+
+    from app.voice.playout import ModelPlayout, OpeningDone
+
+    gate = ModelPlayout(call)
+    gate.push_frame = AsyncMock()
+    call.caller_said("Hola.")
+    down = FrameDirection.DOWNSTREAM
+    frame = TTSAudioRawFrame(audio=bytes(960), sample_rate=24000, num_channels=1)
+    await gate.process_frame(OpeningDone(), down)
+    await gate.process_frame(frame, down)
+    await gate.process_frame(LLMFullResponseEndFrame(), down)
+    gate.push_frame.assert_not_awaited()
+    await gate.process_frame(frame, down)
+    gate.push_frame.assert_awaited_once()
+
+
+@pytest.mark.parametrize("stage", ["hold", "silent", "speaking", "done"])
+async def test_speech_before_the_reply_marks_it_unheard(call, stage):
+    c = call
+    lost = Mock()
+    if stage == "hold":
+        await c.hold("cita", 0)
+    c.expecting_reply()
+    c.unspoken = lost
+    if stage in ("speaking", "done"):
+        await deliver(c, BotStartedSpeakingFrame())
+    if stage == "done":
+        await deliver(c, BotStoppedSpeakingFrame())
+    await deliver(c, VADUserStartedSpeakingFrame())
+    assert lost.called == (stage in ("hold", "silent"))
+    assert c.unspoken is None

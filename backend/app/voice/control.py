@@ -84,6 +84,7 @@ class CallControl(BaseObserver):
         self.warned = False
         self.cascade_wait = None
         self.supports_nudge = False
+        self.unspoken = None  # marks the last hand-off's reply as never heard
 
     def bind(self, session, output, context, worker, transcripts):
         self.session, self.output, self.context = session, output, context
@@ -152,8 +153,12 @@ class CallControl(BaseObserver):
         now = self.session.elapsed()
         self.playing[marker.id] = Playback(phrase_id, language, clip, now)
         self.transcripts.agent.append((now, clip.text))
-        await self.output.queue_frame(audio)
-        await self.output.queue_frame(marker)
+        try:
+            await self.output.queue_frame(audio)
+            await self.output.queue_frame(marker)
+        except Exception:
+            self.playing.pop(marker.id, None)
+            raise
 
     def played(self, playback):
         now = self.session.elapsed()
@@ -211,6 +216,12 @@ class CallControl(BaseObserver):
             if self.playout:
                 self.playout.just_hello = False
             self.turn += 1
+            # Clips and model speech share one queue, so a reply behind a clip,
+            # or still being generated, has not reached the caller.
+            waiting = not self.bot and self.session.elapsed() < self.expect_reply_until
+            if self.unspoken and (self.playing or waiting):
+                self.unspoken()
+            self.unspoken = None
             self.silence_since = None
             self.expect_reply_until = 0
             if any(p.phrase not in clips.PROTECTED for p in self.playing.values()):
@@ -251,6 +262,7 @@ class CallControl(BaseObserver):
             # One full brain request plus its spoken reply. A stuck audio event or a
             # model that never stops talking must not keep a paid call open.
             await self.settle(lambda: self.draining, config.BRAIN_TIMEOUT_SECS + DRAIN_SPEECH_SECS)
+            self.playing.clear()  # only entries whose end marker never came
             self.ending_audio = True
             if phrase_id:
                 await self.play(phrase_id)

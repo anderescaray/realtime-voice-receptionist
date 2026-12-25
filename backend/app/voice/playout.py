@@ -80,15 +80,22 @@ class ModelPlayout(FrameProcessor):
         if isinstance(frame, OpeningDone):
             self.opening = False
             # Speech still under way or untranscribed is not just a hello.
-            waiting = self.control.caller or self.control.transcripts.open_segments
+            heard = self.control.transcripts
+            waiting = self.control.caller or heard.open_segments or heard.turn.fragments
             self.just_hello = bool(self.words) and GREETINGS.issuperset(self.words) and not waiting
-            if not self.just_hello:
+            if self.just_hello:
+                # Once the reply to the hello is over, the next one is a real answer.
+                ended = any(isinstance(f, LLMFullResponseEndFrame) for f in self.pending)
+                self.just_hello = not ended
+            else:
                 for queued in self.pending:
                     await self.push_frame(queued)
             self.pending.clear()
             return
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, SPEECH):
             if self.padding(frame) or self.just_hello or self.control.ending_audio:
+                if isinstance(frame, LLMFullResponseEndFrame):
+                    self.just_hello = False
                 return
             if self.opening:
                 self.pending.append(frame)

@@ -32,7 +32,7 @@ async def test_gemini(monkeypatch, tmp_path):
         return result
 
     monkeypatch.setattr(config, "GOOGLE_API_KEY", "fake")
-    monkeypatch.setattr(gemini, "Brain", lambda s: SimpleNamespace(ask=ask))
+    monkeypatch.setattr(gemini, "Brain", lambda s: SimpleNamespace(ask=ask, undelivered=set()))
     monkeypatch.setattr(config, "GEMINI_MODEL", "gemini-3.8-live")
     service = gemini.make_llm(session)
     service._sync_registered_tool_handlers(None)
@@ -557,7 +557,7 @@ async def test_local_turn_preserves_new_patient_context_once(tmp_path):
         "earlier_caller_details_never_consent": ["Soy nueva."],
         "current_request": "No.",
     }
-    assert obs.take_local_turns()[0] == [] and s.last_caller_text.text == "No."
+    assert obs.take_local_turns() == ([], "") and s.last_caller_text.text == "No."
     await obs.close()
 
 
@@ -607,4 +607,32 @@ async def test_a_pause_does_not_lose_the_first_half_of_a_reply(tmp_path):
         "current_request": "Soy Laura Prado. Nací el tres de mayo.",
         "voice_summary": "Laura",
     }
+    await obs.close()
+
+
+async def test_an_answered_yes_split_by_a_noise_never_becomes_current_consent(tmp_path):
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    await send(1, VADUserStartedSpeakingFrame())
+    await send(1.3, TranscriptionFrame("Sí.", "", ""), FrameDirection.UPSTREAM)
+    await send(1.5, VADUserStoppedSpeakingFrame())
+    await send(2.5, VADUserStartedSpeakingFrame())
+    await send(2.7, VADUserStoppedSpeakingFrame())
+    await send(3, BotStartedSpeakingFrame())
+    await send(5, BotStoppedSpeakingFrame())
+    await send(6, VADUserStartedSpeakingFrame())
+    await send(7, TranscriptionFrame("¿Y la dirección?", "", ""), FrameDirection.UPSTREAM)
+    await send(8, VADUserStoppedSpeakingFrame())
+    await send(9, ask_frame())
+    assert obs.take_local_turns() == (["Sí."], "¿Y la dirección?")
+    await obs.close()
+
+
+async def test_a_settled_reply_without_vad_reaches_the_brain(tmp_path):
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    await send(1, TranscriptionFrame("Nueva.", "", ""), FrameDirection.UPSTREAM)
+    await obs.emit_fragments(obs.turn)
+    await send(2, ask_frame())
+    assert obs.take_local_turns() == ([], "Nueva.")
     await obs.close()
