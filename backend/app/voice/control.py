@@ -242,6 +242,7 @@ class CallControl(BaseObserver):
             if not self.closing:
                 self.expect_reply_until = self.silence_since + 2.5
         elif isinstance(frame, InterruptionFrame):
+            self.on_reply = None
             for p in self.playing.values():
                 if p.phrase not in clips.PROTECTED:
                     p.interrupted = True

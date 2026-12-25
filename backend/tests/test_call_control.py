@@ -377,3 +377,19 @@ async def test_a_cancelled_clip_leaves_nothing_playing(call):
     with pytest.raises(asyncio.CancelledError):
         await call.play("hold")
     assert not call.playing and not call.transcripts.agent
+
+
+async def test_a_reply_held_by_the_greeting_is_marked_and_interruption_unmarks(call):
+    from app.voice.control import ReplyStarted
+    from app.voice.playout import ModelPlayout, OpeningDone
+
+    gate = ModelPlayout(call)
+    gate.push_frame = AsyncMock()
+    call.on_reply = Mock()
+    frame = TTSAudioRawFrame(audio=b"\x00\x10" * 480, sample_rate=24000, num_channels=1)
+    await gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+    call.output.queue_frame.assert_not_awaited()
+    await gate.process_frame(OpeningDone(), FrameDirection.DOWNSTREAM)
+    assert isinstance(call.output.queue_frame.await_args.args[0], ReplyStarted)
+    await deliver(call, InterruptionFrame())
+    assert call.on_reply is None

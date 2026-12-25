@@ -75,6 +75,13 @@ class ModelPlayout(FrameProcessor):
         # Keep natural pauses and enough tail for Pipecat's speech-stop detector.
         return self.silent_seconds > 0.6
 
+    async def mark_reply(self, frame):
+        on_reply = self.control.on_reply
+        if on_reply and on_reply is not self.marked and isinstance(frame, OutputAudioRawFrame):
+            self.marked = on_reply
+            # Queued on the output itself, so the observer sees it leave there.
+            await self.control.output.queue_frame(ReplyStarted(on_reply))
+
     async def process_frame(self, frame, direction):
         await super().process_frame(frame, direction)
         if isinstance(frame, InterruptionFrame):
@@ -91,6 +98,7 @@ class ModelPlayout(FrameProcessor):
                 self.just_hello = not ended
             else:
                 for queued in self.pending:
+                    await self.mark_reply(queued)
                     await self.push_frame(queued)
             self.pending.clear()
             return
@@ -102,9 +110,5 @@ class ModelPlayout(FrameProcessor):
             if self.opening:
                 self.pending.append(frame)
                 return
-            on_reply = self.control.on_reply
-            if on_reply and on_reply is not self.marked and isinstance(frame, OutputAudioRawFrame):
-                self.marked = on_reply
-                # Queued on the output itself, so the observer sees it leave there.
-                await self.control.output.queue_frame(ReplyStarted(on_reply))
+            await self.mark_reply(frame)
         await self.push_frame(frame, direction)

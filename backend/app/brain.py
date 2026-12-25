@@ -239,7 +239,7 @@ class Brain:
                     remaining -= 1
                     pending = self.session.pending
                     unread = pending and pending.operation_key != self._read_key
-                    if call["name"] == "confirm_pending" and (staged_here or unread):
+                    if pending and call["name"] == "confirm_pending" and (staged_here or unread):
                         entry["content"] = "Read the pending change and wait for a new caller turn."
                         if phrase:
                             pass

@@ -534,3 +534,16 @@ async def test_a_registration_is_read_back_and_a_yes_never_loops(tmp_path, name,
     await brain.ask("Sí", "es")
     assert s.has_saved()
     s.finish()
+
+
+async def test_confirming_after_a_discard_in_one_request_is_harmless(tmp_path):
+    s, book = booked(tmp_path)
+    batch = [book, action("discard_pending"), action("confirm_pending")]
+    fake = AsyncMock()
+    fake.reply.side_effect = [
+        {"content": [b for a in batch for b in a["content"]]},
+        ANSWER,
+    ]
+    assert (await Brain(s, llm=fake).ask("La primera", "es"))["say"] == "Vale."
+    assert not s.has_saved()
+    s.finish()
