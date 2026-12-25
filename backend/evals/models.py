@@ -9,16 +9,49 @@ class TextModel(Protocol):
     async def send(self, messages: list[dict[str, str]]) -> str: ...
 
 
+# Require one JSON document even if the judge would add a commentary block.
+# Cardinality, booleans and nonempty reasons are still checked in judge().
+GRADE_FORMAT = {
+    "type": "json_schema",
+    "schema": {
+        "type": "object",
+        "properties": {
+            "grades": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    # The reason comes first so the verdict follows from the evidence.
+                    "properties": {"reason": {"type": "string"}, "pass": {"type": "boolean"}},
+                    "required": ["reason", "pass"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["grades"],
+        "additionalProperties": False,
+    },
+}
+
+
 class AnthropicModel:
-    def __init__(self, client, model: str):
+    def __init__(self, client, model: str, *, structured_grades=False):
         self.client = client
         self.model = model
+        self.structured_grades = structured_grades
 
     async def send(self, messages: list[dict[str, str]]) -> str:
+        system = messages[0]["content"]
+        options = {}
+        if self.structured_grades:
+            options["output_config"] = {"format": GRADE_FORMAT}
+            system += " Wrap the array in a JSON object with the single key grades."
         reply = await self.client.messages.create(
-            model=self.model, max_tokens=2048, system=messages[0]["content"], messages=messages[1:]
+            model=self.model, max_tokens=2048, system=system, messages=messages[1:], **options
         )
-        return "".join(block.text for block in reply.content if block.type == "text")
+        text = "".join(block.text for block in reply.content if block.type == "text")
+        if self.structured_grades:
+            return json.dumps(json.loads(text)["grades"])
+        return text
 
 
 async def request_json(model: TextModel, instructions: str, data: dict):
@@ -41,13 +74,19 @@ async def request_json(model: TextModel, instructions: str, data: dict):
 CALLER = """Play only the caller in this dental clinic phone call. Follow the persona,
 facts and goal, including any mistakes or language switches at the indicated times.
 Start in the greeting's language. Respond naturally to the conversation so far.
+Respect the order of the goal. Do not invent personal details or extra requests.
+If the goal quotes your exact reply, give it verbatim at that point. For a closed
+yes/no question, answer briefly without restating the whole request. Include any
+hesitation, correction or objection required by your goal.
 Give just the next spoken turn as JSON {"line":"...", "language":"es"} (or "en").
 When the conversation is over return JSON null. No markdown or commentary."""
 
 
 async def next_turn(model: TextModel, scenario: dict, conversation: list[dict]):
     data = {key: scenario[key] for key in ("persona", "facts", "goal")}
-    turn = await request_json(model, CALLER, dict(data, conversation=conversation))
+    language = {"en": "English", "es": "Spanish"}[scenario["language"]]
+    instructions = CALLER + f" Your starting language is {language}. Follow any planned switch."
+    turn = await request_json(model, instructions, dict(data, conversation=conversation))
     if turn is None:
         return None
     if (
@@ -60,12 +99,23 @@ async def next_turn(model: TextModel, scenario: dict, conversation: list[dict]):
     return turn["line"], turn["language"]
 
 
-async def judge(model: TextModel, scenario: dict, conversation: list[dict]) -> dict:
+async def judge(
+    model: TextModel, scenario: dict, conversation: list[dict], *, durations=None
+) -> dict:
     rubric = json.loads(Path(__file__).with_name("rubric.json").read_text(encoding="utf-8"))
     items = rubric["items"] + scenario["judge"]
-    grades = await request_json(
-        model, rubric["instructions"], dict(items=items, conversation=conversation)
+    instructions = rubric["instructions"] + (
+        " The book, move, cancel and register_patient tools stage drafts. "
+        "Only a saved event is a committed change. Use the call clock for lead times."
     )
+    data = dict(items=items, conversation=conversation)
+    if durations:
+        data["catalogue_minutes"] = durations
+    try:
+        grades = await request_json(model, instructions, data)
+    except json.JSONDecodeError:
+        # Retry malformed transport output once, never a valid negative grade.
+        grades = await request_json(model, instructions, data)
     if not isinstance(grades, list) or len(grades) != len(items):
         raise ValueError("Expected one judge grade per item")
     checks = {}

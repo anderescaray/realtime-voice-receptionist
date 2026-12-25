@@ -11,8 +11,7 @@ to mark when the caller stopped, for the shared latency observer; it cannot inte
 the model. The pipeline takes caller audio at 16 kHz, the rate Silero needs, and the
 service resamples it to the API's 24 kHz.
 
-The greeting is sent as the opening instruction, which this API speaks as commentary:
-the model may paraphrase it rather than read it word for word. Agent transcripts are
+The shared output plays the greeting. Agent transcripts are
 not marked `interrupted` when the caller talks over the model, because no interruption
 passes through the pipeline; only a turn still open at hang-up is.
 
@@ -26,9 +25,8 @@ Costs: usage arrives as cumulative live audio seconds (`session.usage.updated` a
 """
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.pipeline.worker import PipelineParams
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
@@ -39,9 +37,11 @@ from pipecat.services.openai.live.llm import OpenAILiveLLMService
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
-from app import config, prompt
+from app import config
 from app.session import CallSession
-from app.voice.common import UsageLogger, run_pipeline
+from app.voice.clips import active_set
+from app.voice.common import UsageLogger, control_for, run_pipeline
+from app.voice.playout import ModelPlayout
 
 # Caller audio at 16 kHz for the local VAD (the service resamples it to 24 kHz);
 # the model speaks PCM16 at 24 kHz.
@@ -67,19 +67,9 @@ class LoggedOpenAILiveLLMService(OpenAILiveLLMService):
         )
 
 
-def greeting_cue(greeting: str) -> str:
-    """Opening developer instruction so the model speaks first with the exact greeting."""
-    return (
-        "Acaba de entrar la llamada y quien llama aún no ha dicho nada. "
-        f"Di exactamente este saludo y espera a que responda: «{greeting}»"
-    )
-
-
 def make_context(session: CallSession) -> LLMContext:
-    """Starting context with a trailing developer message so the model opens the call."""
-    if prompt.GREETING_CLIP_ENABLED:
-        return LLMContext()
-    return LLMContext(messages=[{"role": "developer", "content": greeting_cue(session.greeting)}])
+    """Start listening without asking the model for another greeting."""
+    return LLMContext()
 
 
 def make_user_aggregator_params() -> LLMUserAggregatorParams:
@@ -110,7 +100,8 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
     session.log(
         "voice_config",
         voice="openai",
-        voice_set=f"openai-{config.OPENAI_VOICE}".lower(),
+        voice_set=active_set(session.voice),
+        clips_override=config.CLIPS_VOICE_SET or None,
         s2s=config.OPENAI_LIVE_MODEL,
         s2s_voice=config.OPENAI_VOICE,
     )
@@ -122,20 +113,17 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
             transport.input(),
             aggregators.user(),
             llm,
+            ModelPlayout(control_for(session)),
             transport.output(),
             aggregators.assistant(),
         ]
     )
-
-    async def greet(worker: PipelineWorker) -> None:
-        await worker.queue_frame(LLMRunFrame())
 
     await run_pipeline(
         transport,
         session,
         pipeline,
         aggregators,
-        greet=greet,
         usage=UsageLogger(session, service="s2s", model=config.OPENAI_LIVE_MODEL),
         params=PipelineParams(audio_in_sample_rate=IN_RATE, audio_out_sample_rate=OUT_RATE),
     )

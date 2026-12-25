@@ -13,9 +13,7 @@ import functools
 import pipecat.services.kokoro.tts as kokoro_tts
 from pipecat.adapters.llm.services.anthropic_adapter import AnthropicLLMAdapter
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
@@ -30,7 +28,9 @@ from pipecat.transports.base_transport import BaseTransport
 
 from app import config
 from app.session import CallSession
-from app.voice.common import ClinicFunction, UsageLogger, clinic_tools, run_pipeline
+from app.voice.clips import active_set
+from app.voice.common import ClinicFunction, UsageLogger, clinic_tools, control_for, run_pipeline
+from app.voice.playout import ModelPlayout
 
 # kokoro-onnx loads a ~300 MB model per instance; share one across calls so a call
 # does not wait for it. Inference on a shared instance is safe (one ONNX session).
@@ -82,7 +82,8 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
     session.log(
         "voice_config",
         voice="cascade",
-        voice_set=f"kokoro-{config.KOKORO_VOICE}".lower(),
+        voice_set=active_set(session.voice),
+        clips_override=config.CLIPS_VOICE_SET or None,
         stt=config.DEEPGRAM_MODEL,
         stt_language="multi"
         if config.DEEPGRAM_MODEL.startswith("flux")
@@ -97,6 +98,7 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
             model=config.ANTHROPIC_MODEL,
             system_instruction=session.instructions(),
             max_tokens=300,
+            system_prompt_cache_ttl="5m",
         ),
     )
     tts = make_tts()
@@ -113,19 +115,16 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
             aggregators.user(),
             llm,
             tts,
+            ModelPlayout(control_for(session)),
             transport.output(),
             aggregators.assistant(),
         ]
     )
-
-    async def greet(worker: PipelineWorker) -> None:
-        await worker.queue_frame(TTSSpeakFrame(session.greeting))
 
     await run_pipeline(
         transport,
         session,
         pipeline,
         aggregators,
-        greet=greet,
         usage=UsageLogger(session, service="llm", model=config.ANTHROPIC_MODEL),
     )

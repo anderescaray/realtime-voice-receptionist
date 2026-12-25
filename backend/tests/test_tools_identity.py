@@ -406,6 +406,10 @@ async def test_find_patient_acting_for_unchanged_while_pending(tmp_path: Path) -
         ("   ", None),
         ("+1234567", None),
         ("+1234567890123456", None),
+        ("44 20 7946 0039", "+442079460039"),
+        ("34612345678", "+34612345678"),
+        ("61234567890", None),
+        ("2079460039", None),
     ],
 )
 def test_normalize_phone_cases(raw: str, expected: str | None) -> None:

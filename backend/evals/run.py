@@ -9,6 +9,8 @@ from collections import defaultdict
 from importlib.util import find_spec
 from pathlib import Path
 
+from app.clinic import load_catalogue
+from evals.budget import BudgetExceeded, Meter
 from evals.checks import check_call, snapshot
 from evals.models import AnthropicModel, TextModel, judge
 from evals.scenarios import TYPES, load_scenarios, validate_shape
@@ -18,17 +20,20 @@ from evals.simulator import BrainFactory, default_brain, events, seed_database, 
 def judge_timeline(log: list[dict]) -> list[dict]:
     """Keep action evidence in turn order for rubric items about saves and reasons."""
     fields = {
-        "transcript": ("role", "text"),
+        "call_started": ("now", "language"),
+        "transcript": ("role", "text", "phrase"),
         "tool_call": ("id", "name", "args"),
         "tool_result": ("id", "ok", "error"),
         "escalation": ("reason", "urgency", "trigger", "red_flags", "repeat"),
-        "saved": ("change",),
+        "staged": ("change", "operation_key"),
+        "saved": ("change", "operation_key"),
         "discarded": ("change", "by"),
         "outcome": ("result", "no_action_reason", "derived"),
     }
     result_fields = {
         "search_availability": ("slots", "blocked"),
         "clinic_info": ("topic", "text"),
+        "list_appointments": ("appointments",),
         "confirm_pending": ("change", "appointment_id", "start", "already_saved"),
     }
     calls = {}
@@ -41,6 +46,8 @@ def judge_timeline(log: list[dict]) -> list[dict]:
         if kind == "tool_call":
             calls[event["id"]] = event["name"]
         elif kind == "tool_result" and event["ok"]:
+            if calls.get(event["id"]) == "find_patient":
+                entry["matched"] = bool(event["result"].get("identified"))
             keys = result_fields.get(calls.get(event["id"]))
             if keys:
                 result = event["result"]
@@ -63,9 +70,12 @@ async def run_scenario(
         path = await simulate(s, db, run_dir, caller, brain_factory)
         log = events(path)
         checks = check_call(s, log, before, snapshot(db))
+        durations = None
+        if any(event.get("name") == "clinic_info" for event in log):
+            durations = {t.treatment_id: t.minutes for t in load_catalogue(db).treatments}
     result = {"id": s["id"], "type": s["type"], "log": path.name, "checks": checks}
     try:
-        checks.update(await judge(judge_model, s, judge_timeline(log)))
+        checks.update(await judge(judge_model, s, judge_timeline(log), durations=durations))
     except Exception as exc:
         result["error"] = error_detail("judge", exc)
     return result
@@ -107,6 +117,8 @@ async def run_suite(scenarios, run_dir, caller, judge_model, brain_factory=defau
                 "error": error_detail("execution", exc),
             }
         results.append(result)
+        if result.get("error", {}).get("reason", "").startswith(BudgetExceeded.__name__):
+            break
     summary = aggregate(results)
     exit_code = int(any(stats["passed"] < stats["total"] for stats in summary["type"].values()))
     output = run_dir / "results.json"
@@ -132,17 +144,29 @@ async def run_suite(scenarios, run_dir, caller, judge_model, brain_factory=defau
     return exit_code
 
 
-async def live(scenarios):
+async def live(scenarios, max_usd=1.5):
     from anthropic import AsyncAnthropic
+
+    from app.brain import AnthropicBrain, Brain
 
     root = Path(__file__).resolve().parents[2] / "data" / "evals"
     root.mkdir(exist_ok=True, parents=True)
-    async with AsyncAnthropic() as client:
+    async with AsyncAnthropic(max_retries=0) as raw:
+        client = Meter(raw, max_usd)
         caller = AnthropicModel(client, os.getenv("EVAL_CALLER_MODEL", "claude-haiku-5-5"))
-        grader = AnthropicModel(client, os.getenv("EVAL_JUDGE_MODEL", "claude-sonnet-5-5"))
-        return await run_suite(
-            scenarios, Path(tempfile.mkdtemp(dir=root, prefix="run-")), caller, grader
+        grader = AnthropicModel(
+            client, os.getenv("EVAL_JUDGE_MODEL", "claude-sonnet-5-5"), structured_grades=True
         )
+        try:
+            return await run_suite(
+                scenarios,
+                Path(tempfile.mkdtemp(dir=root, prefix="run-")),
+                caller,
+                grader,
+                lambda session: Brain(session, llm=AnthropicBrain(client)),
+            )
+        finally:
+            print(f"Text evals USD {client.spent:.6f} of {max_usd:.2f} including failed reserves")
 
 
 def main(argv=None):
@@ -150,6 +174,7 @@ def main(argv=None):
     parser.add_argument("--scenario", nargs="+", action="extend", default=[])
     parser.add_argument("--type", choices=TYPES)
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--max-usd", type=float, default=1.50)
     args = parser.parse_args(argv)
     if not args.live:
         parser.error("Refusing to start real models without --live")
@@ -171,7 +196,7 @@ def main(argv=None):
 
     if find_spec("app.brain") is None:
         parser.error("the brain lands with VO-02")
-    return asyncio.run(live(selected))
+    return asyncio.run(live(selected, args.max_usd))
 
 
 if __name__ == "__main__":

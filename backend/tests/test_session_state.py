@@ -10,7 +10,6 @@ import pytest
 
 from app import config, prompt
 from app.session import (
-    GREETING_ES,
     PROVISIONAL_PATIENT_ID,
     CallerTurn,
     CallSession,
@@ -66,7 +65,7 @@ def test_start_converts_utc_to_madrid_and_flips_date_in_winter(tmp_path: Path) -
         assert session.now.date() == anchor + timedelta(days=1)
         assert (session.now.hour, session.now.minute) == (0, 30)
         assert session.language == "en"
-        assert session.greeting == GREETING_ES
+        assert "AI assistant" in session.greeting and "recorded" in session.greeting
         assert session.instructions().endswith(prompt.SPOKEN_REPLY_RULES)
 
         events = read_events(session)

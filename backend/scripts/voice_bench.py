@@ -143,13 +143,15 @@ def mono_48k(frame: AudioFrame) -> np.ndarray:
     return to_rate(pcm.astype(np.int16), frame.sample_rate, RATE)
 
 
-def voice_lines() -> dict[tuple[str, str], np.ndarray]:
+def voice_lines(
+    conversations=CONVERSATIONS, voices=CALLER_VOICES
+) -> dict[tuple[str, str], np.ndarray]:
     """Kokoro renders each line once per caller voice; cached as 48 kHz int16 .npy."""
     CACHE.mkdir(parents=True, exist_ok=True)
     lines = {}
     kokoro = None
-    for voice in CALLER_VOICES:
-        for conversation in CONVERSATIONS:
+    for voice in voices:
+        for conversation in conversations:
             for text in conversation:
                 digest = hashlib.sha1(text.encode()).hexdigest()[:10]
                 path = CACHE / f"{voice}-{digest}.npy"

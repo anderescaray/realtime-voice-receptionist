@@ -1,16 +1,12 @@
-"""Plumbing every voice layer shares: the call log, latency, usage, the call cap.
-
-A layer builds its own pipeline and greeting, then hands them to `run_pipeline`, which
-logs both sides' transcripts, each turn's latency and what the call consumed, cuts the
-call at MAX_CALL_SECS and returns when the caller hangs up.
-"""
+"""Plumbing shared by every voice layer, including the fixed opening."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from contextlib import contextmanager
+import json
+from dataclasses import replace
 
+from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
-from pipecat.frames.frames import MetricsFrame
+from pipecat.frames.frames import LLMRunFrame, MetricsFrame, VADUserStoppedSpeakingFrame
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTSUsageMetricsData
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
@@ -21,36 +17,11 @@ from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.workers.runner import WorkerRunner
 
-from app import config, prompt, tools
+from app import tools
 from app.brain import Brain, unavailable
 from app.session import CallSession
+from app.voice.control import CallControl
 from app.voice.transcripts import Transcripts
-
-
-class CallControl:
-    def __init__(self):
-        self._active: list[str] = []
-
-    @property
-    def is_busy(self) -> bool:
-        return bool(self._active)
-
-    @contextmanager
-    def busy(self, reason: str):
-        self._active.append(reason)
-        try:
-            yield
-        finally:
-            self._active.remove(reason)
-
-    async def play(self, phrase_id: str) -> None:
-        raise NotImplementedError("phrase playback not available yet")
-
-    async def nudge(self) -> None:
-        raise NotImplementedError
-
-    async def end(self, phrase_id: str | None) -> None:
-        raise NotImplementedError
 
 
 def control_for(session: CallSession):
@@ -63,18 +34,47 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
     control = control_for(session)
 
     async def handle(params: FunctionCallParams):
+        if control.closing:
+            await params.result_callback({"say": "", "phrase": "cap_close"})
+            return
         language = session.language
+        task = None
         try:
             args = params.arguments
             language = args["language"]
             session.set_language(language)
             with control.busy("brain"):
-                task = asyncio.create_task(brain.ask(args["request"], language))
+                request = args["request"]
+                turn = control.turn
+                original = request
+                if obs := control.transcripts:
+                    prior, current = obs.take_local_turns()
+                    if prior or (current and current != request):
+                        details = {"current_request": current or request}
+                        if prior:
+                            details["earlier_caller_details_never_consent"] = prior
+                        if current and current != request:
+                            details["voice_summary"] = request
+                        request = json.dumps(details, ensure_ascii=False)
+                        original = current or original
+                task = asyncio.create_task(brain.ask(request, language))
                 session.brain_tasks.add(task)
                 task.add_done_callback(session.brain_tasks.discard)
+                # Undelivered until its first sound plays. If the caller speaks
+                # first, the work goes on but its reply is lost.
+                brain.undelivered.add(task)
+                done, _ = await asyncio.wait({task}, timeout=control.delay(original))
+                if not done and not task.done():
+                    try:
+                        await control.hold(original, turn)
+                    except Exception:
+                        logger.exception("progress line failed")
                 result = await asyncio.shield(task)
         except Exception as exc:
             result = unavailable(session, language, exc)
+        control.expecting_reply()
+        if task and control.turn == turn and not control.caller:
+            control.on_reply = lambda: brain.undelivered.discard(task)
         await params.result_callback(result)
 
     return FunctionSchema(
@@ -119,6 +119,9 @@ def clinic_tools(session: CallSession) -> list[FunctionSchema]:
     control = control_for(session)
 
     async def handle(params: FunctionCallParams):
+        if control.closing:
+            await params.result_callback({"error": "call_ending"})
+            return
         with control.busy(params.function_name):
             result = await tools.call_tool(
                 session,
@@ -126,6 +129,7 @@ def clinic_tools(session: CallSession) -> list[FunctionSchema]:
                 dict(params.arguments),
                 tool_call_id=params.tool_call_id,
             )
+        control.expecting_reply()
         await params.result_callback(result)
 
     return [ClinicFunction(spec, handle) for spec in tools.tools_for_session(session)]
@@ -170,9 +174,28 @@ class UsageLogger(BaseObserver):
                 )
 
 
+class CallLatency(UserBotLatencyObserver):
+    """Use one monotonic origin for VAD and every Pipecat stage.
+
+    Pipecat's VAD frame factory captures time.time at import. A delayed copy
+    of a frame farther down the pipeline must not move the anchor either.
+    """
+
+    def __init__(self, elapsed):
+        super().__init__(time_source=elapsed)
+        self.elapsed = elapsed
+
+    async def on_push_frame(self, data: FramePushed):
+        if not data.first_push:
+            return
+        if isinstance(data.frame, VADUserStoppedSpeakingFrame):
+            data = replace(data, frame=replace(data.frame, timestamp=self.elapsed()))
+        await super().on_push_frame(data)
+
+
 def latency_observer(session: CallSession) -> UserBotLatencyObserver:
     """Logs the greeting's latency, each turn's latency and its per-stage breakdown."""
-    latency = UserBotLatencyObserver()
+    latency = CallLatency(session.elapsed)
 
     @latency.event_handler("on_first_bot_speech_latency")
     async def on_greeting(observer, secs: float):
@@ -203,50 +226,56 @@ async def run_pipeline(
     pipeline: Pipeline,
     aggregators: LLMContextAggregatorPair,
     *,
-    greet: Callable[[PipelineWorker], Awaitable[None]],
     usage: UsageLogger,
     params: PipelineParams | None = None,
 ) -> None:
-    control_for(session)
+    control = control_for(session)
     params = params or PipelineParams()
     params.enable_metrics = True
     params.enable_usage_metrics = True
     transcripts = Transcripts(session)
+    transcripts.on_caller = control.caller_said
     worker = PipelineWorker(
         pipeline,
         params=params,
-        observers=[latency_observer(session), usage, transcripts],
+        observers=[latency_observer(session), usage, transcripts, control],
         enable_rtvi=False,
     )
+
+    control.bind(session, transport.output(), aggregators.user().context, worker, transcripts)
+    greeted = False
 
     @aggregators.assistant().event_handler("on_assistant_turn_stopped")
     async def on_agent_said(aggregator, message):
         transcripts.agent_said(message)
+        control.agent_said(message)
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
-        if prompt.GREETING_CLIP_ENABLED:
-            await control_for(session).play("greeting")
-        else:
-            await greet(worker)
+        nonlocal greeted
+        if greeted:
+            return
+        greeted = True
+        if session.voice != "cascade":
+            # Initialise the live connection with an empty history.
+            await worker.queue_frame(LLMRunFrame())
+        await control.play("greeting")
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
-        session.log("caller_hung_up")
+        if not control.ended:
+            session.log("caller_hung_up")
         await worker.cancel()
 
-    async def cut_at_cap():
-        await asyncio.sleep(config.MAX_CALL_SECS)
-        session.log("call_cap_reached", secs=config.MAX_CALL_SECS)
-        await worker.cancel()
-
-    cap = asyncio.create_task(cut_at_cap())
+    cap = asyncio.create_task(control.watch())
     try:
         runner = WorkerRunner(handle_sigint=False)
         await runner.add_workers(worker)
         await runner.run()
     finally:
         cap.cancel()
+        await asyncio.gather(cap, return_exceptions=True)
+        await control.close()
         try:
             await transcripts.close()
         finally:
