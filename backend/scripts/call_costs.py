@@ -48,8 +48,15 @@ S2S_PER_MIN = {
     "gpt-live-1": 0.05,
 }
 
-# Kokoro runs on our own machine: no per-call charge.
-TTS_PER_MCHAR = {"kokoro-local": 0.0}
+# Synthesised characters, US$ per million. Kokoro runs on our own machine: no per-call
+# charge. ElevenLabs Flash/Turbo: API list price per 1K characters, 2026-12-25 ($0.04).
+# On a subscription the plan's monthly credits cover it until they run out, so this is
+# what a call costs once the plan is used up, or on a pay-as-you-go API account.
+TTS_PER_MCHAR_AS_OF = "2026-12-25"
+TTS_PER_MCHAR = {
+    "kokoro-local": 0.0,
+    "elevenlabs-eleven_flash_v2_5": 40.0,
+}
 
 
 # Server stages, in pipeline order, as the latency breakdown names them.
@@ -59,7 +66,7 @@ STAGES = [
     ("turn_detection", "turn decision"),
     ("llm_inference", "Claude to first text"),
     ("sentence_aggregation", "first sentence complete"),
-    ("speech_synthesis", "Kokoro first audio"),
+    ("speech_synthesis", "TTS first audio"),
     ("output_transport", "output transport"),
     ("pipeline", "pipeline hops"),
 ]
@@ -84,6 +91,7 @@ class CallReport:
     voice: str = "?"
     stt: str = ""
     s2s: str = ""
+    tts: str = ""
     secs: float = 0.0
     stt_usd: float = 0.0
     llm_usd: float = 0.0
@@ -115,7 +123,11 @@ class CallReport:
     @property
     def label(self) -> str:
         model = self.stt or self.s2s
-        return f"{self.voice}:{model}" if model else self.voice
+        label = f"{self.voice}:{model}" if model else self.voice
+        if self.voice == "cascade":
+            # Calls logged before B2 have no `tts`: they all spoke with Kokoro.
+            label += f"+{(self.tts or 'kokoro').split(':')[0]}"
+        return label
 
 
 def stt_rate(model: str, language: str) -> float | None:
@@ -160,6 +172,7 @@ def report(path: Path) -> CallReport:
             r.voice = e.get("voice", "?")
             r.stt = e.get("stt", "")
             r.s2s = e.get("s2s", "")
+            r.tts = e.get("tts", "")
             stt_language = e.get("stt_language", stt_language)
         elif kind == "call_ended":
             r.secs = e["duration_secs"]

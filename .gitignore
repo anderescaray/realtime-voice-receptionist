@@ -36,3 +36,7 @@ models/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Clip sets being rebuilt (scripts/clips.py)
+backend/app/voice/clips/*.partial/
+backend/app/voice/clips/*.old/

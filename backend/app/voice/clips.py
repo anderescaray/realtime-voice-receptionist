@@ -19,11 +19,18 @@ def active_set(voice):
     return (
         config.CLIPS_VOICE_SET
         or {
-            "cascade": f"kokoro-{config.KOKORO_VOICE}",
+            "cascade": cascade_set(),
             "gemini": f"gemini-{config.GEMINI_VOICE}",
             "openai": f"openai-{config.OPENAI_VOICE}",
         }[voice].lower()
     )
+
+
+def cascade_set():
+    """The cascade speaks with its TTS voice, so its clips come from the same voice."""
+    if config.CASCADE_TTS == "elevenlabs":
+        return f"elevenlabs-{config.ELEVENLABS_VOICE_ID}"
+    return f"kokoro-{config.KOKORO_VOICE}"
 
 
 @dataclass(frozen=True)

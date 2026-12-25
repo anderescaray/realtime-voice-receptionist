@@ -25,13 +25,13 @@ start downloads the Kokoro voice (about 330 MB, into `~/.cache/pipecat/kokoro-on
 
 | VOICE | What it is |
 |---|---|
-| `cascade` | Option B: Deepgram speech-to-text, Claude Haiku, Kokoro speech on this machine |
+| `cascade` | Option B: Deepgram speech-to-text, Claude Haiku, Kokoro speech on this machine. `CASCADE_TTS=elevenlabs` makes it option B2: ElevenLabs speech (needs `ELEVENLABS_API_KEY`) |
 | `gemini` | Option A1: Gemini Live (`gemini-3.8-live`), speech to speech. Needs `GOOGLE_API_KEY` and `ANTHROPIC_API_KEY` |
 | `openai` | Option A2: OpenAI Live (`gpt-live-1`), voice only, no clinic tools. Needs `OPENAI_API_KEY` |
 | `none` | Silent stub for plumbing tests |
 
 Cascade settings: `DEEPGRAM_MODEL` (`flux-general-multi` by default, or `nova-3` with
-`DEEPGRAM_LANGUAGE=multi`), `ANTHROPIC_MODEL`, `KOKORO_VOICE`. Gemini settings:
+`DEEPGRAM_LANGUAGE=multi`), `ANTHROPIC_MODEL`, `KOKORO_VOICE`, `CASCADE_TTS` (`kokoro` or `elevenlabs`), `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL`. Gemini settings:
 `GEMINI_MODEL`, `GEMINI_VOICE`. On the Gemini API free tier, Google may use what is
 sent to improve its products, so test it with the scripted callers only.
 
@@ -48,6 +48,14 @@ After editing the table in [contracts §6.1](../contracts.md) and its mirror in
 `app/voice/phrases.json`, run `make seed` and
 `make clips VOICE_SET=kokoro-ef_dora` with the local Kokoro model cached.
 The server checks the recorded text, file format and every digest before startup.
+
+**ElevenLabs set (option B2).** With `CASCADE_TTS=elevenlabs` and
+`ELEVENLABS_API_KEY` in `.env`, `make clips VOICE_SET=elevenlabs-<voice id in lower case>`
+prints how many clips and characters it would generate; add `PAID=1` to spend the
+credits and write the set (a full set is a few thousand characters). Then
+`CASCADE_TTS=elevenlabs CLIPS_VOICE_SET= make run` plays those clips in the same voice
+as the live replies. Before the first paid run, turn off "Improve the models for
+everyone" in ElevenLabs (Terms and privacy → Data use).
 
 ## Measure latency and cost
 

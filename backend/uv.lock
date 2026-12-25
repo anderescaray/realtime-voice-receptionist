@@ -614,7 +614,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", specifier = "==1.17.0" },
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "pipecat-ai", extras = ["anthropic", "deepgram", "google", "kokoro", "silero", "webrtc"], specifier = "==1.15.0" },
+    { name = "pipecat-ai", extras = ["anthropic", "deepgram", "elevenlabs", "google", "kokoro", "silero", "webrtc"], specifier = "==1.15.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
