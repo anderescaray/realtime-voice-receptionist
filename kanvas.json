@@ -403,7 +403,7 @@
     {
       "id": "VO-02",
       "title": "Voice layers and brain hand-off",
-      "state": "review",
+      "state": "done",
       "group": "VO",
       "deps": ["VO-01", "EN-04"],
       "at": "2026-11-03T20:43:34Z",
@@ -464,6 +464,21 @@
           "at": "2026-12-12T23:10:35Z",
           "by": "claude-code",
           "text": "Browser booking with each real option is pending: that's yours. The code is in draft PR #26, stacked on #23 (VO-08).\n- What works now, offline: Gemini (A1) hands every clinic question to a brain (Claude Haiku) that runs the clinic tools; the cascade (B) calls the tools directly with the same prompt and tools; OpenAI (A2) stays voice-only until VO-05. Caller transcripts are one per turn, with echo marked, red flags tracked across sentences, and missing transcripts logged. The page language and VOICE are checked at start-up.\n- Safety details you'd only notice in a real call: a \"vale\" while the brain works can't cut its tool loop short; a hang-up mid-request lets the brain finish before the call is closed; \"No. Mejor el jueves.\" counts as one reply, so the \"no\" still blocks a save.\n- How it was verified: make verify (1311 tests), offline, with a fake brain model. Independent review (opus, checked against the Pipecat source): 3 rounds. The last fixes were checked by me, not by a fourth independent round.\n- To do tomorrow:\n  1. Re-seed first: the seeded diary ends today (2026-12-13), so `make seed ANCHOR=2026-12-14` gives tomorrow's calls real appointments to move and cancel.\n  2. Put ANTHROPIC_API_KEY in .env (the brain needs it).\n  3. One full booking with VOICE=gemini and one with VOICE=cascade. Also try a \"no\" then \"yes\", interrupting while it checks, and a red flag over two sentences.\n  4. Run `uv run python -m scripts.transcript_timing` on those calls, to set CONFIRM_TRANSCRIPT_WAIT_SECS.\n- Open decision: wait for in-flight brain work after a hang-up (proposed earlier). Part of it is now built, because §8 needs it: a hang-up waits up to 12 s for a running brain request. Waiting for tool scopes in the cascade is not built."
+        },
+        {
+          "at": "2026-12-23T12:52:05Z",
+          "by": "claude-code",
+          "text": "Rebased on main after VO-08's squash merge (#23) and EV-02 (#24): 10 VO-02 commits replayed cleanly, make verify passes (ruff, 1333 pytest, 16 node). PR #26 now targets main."
+        },
+        {
+          "at": "2026-12-23T13:15:42Z",
+          "by": "claude-code",
+          "text": "Human browser test 1 (Spanish, VOICE=gemini + brain, 2026-12-23, call 9bf9af8d4a09): booking works. A test patient registered and booked for an urgency visit on Wed 30 Dec 17:00 with Dra. Ferrer; the diary row matches. Two staged changes were discarded correctly when the caller changed the name and the time. Barge-in worked twice.\nHuman verdict: correct but too slow and too repetitive, not natural; the call was cut at the end without a goodbye.\nHeard p50 3710 / p90 5840 ms (n = 16 answered, overlap 0%, 1 unanswered), against 1400 ms voice-only: each turn adds the brain (0.5-5 s, slowest on tool turns) and Gemini re-speaking its reply (~1.3 s).\nFindings:\n1. The 5-minute cap cut the call during the final confirmation (call_cap_reached at 300 s). That was the silent ending, not a hang-up bug.\n2. Every turn goes through the brain, even \"¿Tiene fiebre?\" and collecting the name and date of birth.\n3. Triage takes three separate questions (swelling, fever, breathing), about 25 s.\n4. The full read-back (name, date of birth, date, time, doctor, length) is repeated after every change: three times in this call.\n5. Bugs to fix: readback_mismatch \"wrong\" on a correct read-back (suspect: the spoken year in the date of birth read as a time); a few caller transcripts credited to an old speech segment (\"No.\" -> [8.0, 16.9], \"Sí.\" -> [259.9, 262.2]); two server latency events of 21-23 s that the caller did not hear; 7 transcript_missing."
+        },
+        {
+          "at": "2026-12-23T13:24:28Z",
+          "by": "claude-code",
+          "text": "Human browser tests 2 and 3 (2026-12-23), both passed:\n- Red flag over two sentences (ddc4f20acf80): \"cara hinchada\", then \"y tengo fiebre\". The matcher escalated to emergency on the second sentence, triage confirmed it, and the agent told the caller to call 112. Outcome no_action / emergency_referred, nothing saved. 78 s.\n- Move (088d41fbada9): Hugo López Méndez was identified by date of birth, and his check-up moved from Mon 28 Dec 08:00 to Tue 29 Dec 15:30 after one confirmation, then a clean goodbye. Outcome changed, 106 s.\nIssues seen: the greeting collided with the caller's \"hola\" (Gemini restarted its greeting twice, cut-off audio); slow turns again (heard p50 3.7 s over all three calls, n = 24 answered, overlap 4%, 2 unanswered). Call 1 really did run 301 s by the server clock (14:07:48 -> 14:12:49): the caller spoke 66 s, the brain took 35 s, and the rest was the agent's long read-backs and waiting."
         }
       ]
     },
@@ -665,7 +680,7 @@
     {
       "id": "EV-02",
       "title": "Caller simulator and checks",
-      "state": "review",
+      "state": "done",
       "group": "EV",
       "deps": ["EV-01", "EN-04"],
       "at": "2026-11-03T20:43:34Z",
@@ -844,13 +859,13 @@
     },
     {
       "id": "VO-05",
-      "title": "A2 brain hand-off and the final voice decision",
+      "title": "Connect the OpenAI voice to the brain (optional)",
       "state": "proposed",
       "group": "VO",
       "deps": ["VO-02", "VO-08"],
       "at": "2026-11-08T11:56:38Z",
       "by": "foundation",
-      "desc": "Part 2 of A2, after VO-02 (part 1, the voice-only layer and its bench, is VO-08). Connect the openai voice layer to the brain (client delegation to our tools), then compare A2 with Gemini (A1) and the cascade (B) under the same conditions on heard latency, greeting time, replies over 3 s, overlap rate and USD per minute. Done when the numbers are on the board and the primary and fallback voice layers are decided.",
+      "desc": "Connect the OpenAI voice (VOICE=openai, gpt-live-1) to the brain, so it can answer clinic questions and make bookings through the same tools and rules as the other voices. Today it only talks.\n\nOptional: this makes OpenAI an extra candidate for the voice bake-off (VO-12). VO-12 does not wait for it.\n\nDone when a full booking works in the browser with VOICE=openai.\n\nNot included: comparing the voices and deciding the main one. That belongs to VO-12 only.",
       "notes": [
         {
           "at": "2026-12-02T17:45:41Z",
@@ -861,6 +876,21 @@
           "at": "2026-12-02T20:23:27Z",
           "by": "voice",
           "text": "From the VO-08 review: call_costs prices live_seconds as the largest value per model per call, floored at the call's length. That assumes one live session per call. When provider-error recovery or reconnect lands, log a session id with live_seconds and sum the largest per session (and update contracts §8 'readers take the largest')."
+        },
+        {
+          "at": "2026-12-23T11:02:05Z",
+          "by": "claude-code",
+          "text": "A2 bench figures (VO-08, 2026-12-23): heard p50 1641 / p90 1874 ms (n = 114 answered, overlap 3%, 3 unanswered), $0.050 per call minute. The 3 unanswered turns are one call whose OpenAI socket dropped with no reconnect: VO-05 should add reconnect for the openai layer and test a dropped socket."
+        },
+        {
+          "at": "2026-12-23T12:34:32Z",
+          "by": "claude-code",
+          "text": "Same-day A1 bench (2026-12-23, voice only, same bench): Gemini p50 1400 / p90 1525 ms (n = 119 answered, overlap 0%, 1 unanswered), $0.048 per call minute, against A2 p50 1641 / p90 1874 ms (n = 114, overlap 3%, 3 unanswered), $0.050. A1 is ahead on every figure before A2's brain hand-off is even added."
+        },
+        {
+          "at": "2026-12-25T22:54:13Z",
+          "by": "main",
+          "text": "Narrowed at the human's request (2026-12-25): the comparison and the main-voice decision moved to VO-12."
         }
       ]
     },
@@ -969,7 +999,7 @@
     {
       "id": "VO-08",
       "title": "A2 voice layer (gpt-live-1), voice only, and bench",
-      "state": "doing",
+      "state": "done",
       "group": "VO",
       "at": "2026-12-02T17:45:35Z",
       "by": "voice",
@@ -989,6 +1019,26 @@
           "at": "2026-12-12T22:25:39Z",
           "by": "claude-code",
           "text": "Rebased on main after VO-06's squash merge (the two VO-08 commits are unchanged, checked with range-diff). make verify passes: ruff, 1266 pytest, node tests. Draft PR #23. Still pending, by you: one browser call with VOICE=openai, voice_bench --calls 30 --max-usd 2.5, then the §14 decision. Stays in doing."
+        },
+        {
+          "at": "2026-12-23T10:22:35Z",
+          "by": "claude-code",
+          "text": "Browser call by the human (Spanish, VOICE=openai, 2026-12-23): 10 turns, heard latency p50 1809 ms / p90 2531 ms (9 answered, 1 overlap = 10%, 0 unanswered). Human's verdict: fluent, rarely talks over the caller, voice a little robotic; satisfied. Next: voice_bench 30 calls, cap USD 2.5."
+        },
+        {
+          "at": "2026-12-23T11:02:05Z",
+          "by": "claude-code",
+          "text": "Bench 2026-12-23, VOICE=openai (gpt-live-1, voice only), 30 scripted calls, voice worktree on feat/vo-02-voice-brain (VO-08 + VO-02 stacked; OpenAI keeps its voice-only prompt): heard p50 1641 / p90 1874 ms (n = 114 answered, overlap 3%, 3 unanswered). $1.42 in all, $0.050 per call minute (28.4 min).\nAgainst FD-01 (2026-11-07): A1 Gemini p50 1490 / p90 2048 ms (n = 104, overlap 12%, 0 unanswered as a floor), $0.027/min; B cascade p50 2522 / p90 3204 ms (n = 32, overlap 0%), $0.008/min.\nDifferences in conditions: A1 was measured with the pre-VO-06 bench (it did not record unanswered turns, and its 1.5 s end-of-answer rule turned Gemini's mid-answer stalls into overlaps), so the overlap and unanswered columns are not like for like.\nFinding: all 3 unanswered turns are call 1, where OpenAI's socket dropped mid-call (\"Connection closed: no close frame received\", 11:31:24) and the voice stayed silent until the bench hung up. No reconnect exists yet; that belongs with VO-05 (the reconnect follow-up already deferred there)."
+        },
+        {
+          "at": "2026-12-23T12:34:32Z",
+          "by": "claude-code",
+          "text": "Same-day A1 bench for a like-for-like comparison (approved by the human, 2026-12-23): VOICE=gemini, voice only (VO-08 code, no brain hand-off, same as the A2 run), 30 scripted calls, same bench and lines: heard p50 1400 / p90 1525 ms (n = 119 answered, overlap 0%, 1 unanswered), $1.25 in all, $0.048 per call minute (26.2 min); no server errors.\nA2 same day: p50 1641 / p90 1874 ms (n = 114 answered, overlap 3%, 3 unanswered, all from one dropped OpenAI socket), $0.050 per call minute.\nUnder the §14 rule (A2 primary only if at least as good as A1), A1 wins on every figure, so A2 does not become primary on these numbers. Gemini's per-minute price today is higher than FD-01's $0.027 (it rises with call length; these calls run about a minute). Recordings: voice worktree recordings/bench/openai and recordings/bench/gemini-2026-12-23."
+        },
+        {
+          "at": "2026-12-23T12:47:37Z",
+          "by": "claude-code",
+          "text": "OpenAI's live voice (gpt-live-1) now works as a voice-only option: switch it on with VOICE=openai. Gemini stays the main voice and the cascade stays the fallback; you approved that on 2026-12-23. The prepared §14 change (OpenAI as main voice) is not applied.\n- Your browser call (Spanish): fluent, rarely talks over you, voice a little robotic. p50 1809 / p90 2531 ms (n = 9 answered, overlap 10%, 0 unanswered).\n- Same-day bench, 30 scripted calls each, both voice only: OpenAI p50 1641 / p90 1874 ms (n = 114 answered, overlap 3%, 3 unanswered), $0.050 per call minute. Gemini p50 1400 / p90 1525 ms (n = 119 answered, overlap 0%, 1 unanswered), $0.048 per call minute.\n- Known gap, for VO-05: one OpenAI call lost its connection mid-call and stayed silent, because nothing reconnects it yet.\n- To accept: mark VO-08 done, then merge draft PR #23. VO-02 (#26) is built on top of it, so I'll rebase that onto main after the merge."
         }
       ]
     },
@@ -1032,6 +1082,163 @@
           "text": "Done on feat/vo-09-vo01-leftovers (e1ea178 + 3bb4f9f, not pushed). Tuning 191/191, 0/108 false alarms (main 164/164, 0/94). Holdout measured once: 64/64, 2/76, same as VO-01. make verify 874 passed. Accepted false alarms in the README: 'No, se ha parado', 'el dentista no me ha cortado nada'. PR body in the lane folder. Owner reviews redflags.py by hand before merge."
         }
       ]
+    },
+    {
+      "id": "VO-10",
+      "title": "Natural conversation flow: faster and less repetitive",
+      "state": "doing",
+      "group": "VO",
+      "deps": ["VO-02"],
+      "at": "2026-12-23T13:15:42Z",
+      "by": "claude-code",
+      "desc": "Make a booking call feel like a receptionist: about half the time it takes today, with less repetition and a proper goodbye. From the human's real booking tests (VO-02 notes, 2026-12-23): correct, but heard latency p50 3.7 s, repeated read-backs, the 5-minute cap cut the goodbye with no warning, and the greeting collided with the caller's \"hola\".\nFirst, research: how production voice agents split work between a real-time voice model and a reasoning model (hand-off, fillers while tools run, speculative or parallel work, prompt caching, model choice), with sources, and a recommendation for this project put to the human before building.\nThen, likely changes:\n- The voice handles simple turns itself (greeting, collecting name, date of birth and phone, small talk) and calls the brain only when a tool is needed.\n- One triage question that covers swelling, fever and breathing, instead of three turns.\n- A short hold line from the voice (\"un momento, lo miro\") as soon as a tool turn starts.\n- Read back once before confirming, then only what changed; shorter sentences.\n- Never cut a call silently: a spoken warning at about 4:30, and the final confirmation and goodbye always finish.\n- A greeting that doesn't restart when the caller says \"hola\" over it.\n- Fix the bugs found in those tests: the false read-back mismatch, transcripts credited to old speech, and 20 s+ server latency figures.\nDone when the same booking script, run in the browser, takes clearly less time and fewer turns than the 2026-12-23 call (5 min, 17 turns), with heard p50 under 2.5 s, and the text evals still pass.",
+      "notes": [
+        {
+          "at": "2026-12-23T13:24:28Z",
+          "by": "claude-code",
+          "text": "Added the greeting collision from test 2, a spoken warning before any cut-off, and a research step first, as the human asked."
+        },
+        {
+          "at": "2026-12-23T13:36:34Z",
+          "by": "codex",
+          "text": "Plan: reconstruct the three browser calls, check Pipecat and production guidance, publish the design here, benchmark the baseline, iterate on turn timing, prompts and playback, then run verification and capped evals and open a draft PR. Live spend so far USD 0.00 of 5.00."
+        },
+        {
+          "at": "2026-12-23T13:40:53Z",
+          "by": "codex",
+          "text": "Design after research: one protected recorded greeting, one grouped triage question with follow-ups only for gaps, Gemini collecting missing details, a blocking hand-off for all clinic decisions, cached Haiku context, and one short explicit confirmation with changed fields on corrections. Overlap slow work with interruptible local progress clips. Warn before 300 s and drain the final response and cap_close before disconnect. Measure time to useful speech separately from first audio. No speculative tools. The false mismatch came from the birth day and month. Browser baseline heard p50 3710 / p90 5502 ms (n = 24 answered, overlap 4%, 2 unanswered). Local development clips only, no paid generation. Spend USD 0.00/5.00."
+        },
+        {
+          "at": "2026-12-23T13:43:56Z",
+          "by": "codex",
+          "text": "Bench in progress. First booking pilot stopped at the fourth triage question (script retry limit), USD 0.06731 at paid-tier rates, included in the running total. Increased the scripted caller's triage allowance. Caps USD 1.15 for the initial set including this pilot and USD 0.80 for a fresh booking baseline."
+        },
+        {
+          "at": "2026-12-23T13:46:09Z",
+          "by": "codex",
+          "text": "Initial Gemini pilot + move + cancellation USD 0.23794/5 at paid rates. Move saved, 90.8 s, heard p50 3326 / p90 5126 ms (n = 5 answered, overlap 0%, 0 unanswered), longest silence 6.25 s. Cancellation heard p50 3055 / p90 4674 ms (n = 4 answered, overlap 0%, 0 unanswered). Booking baseline still running. Monotonic latency, Gemini transcript timing and labelled DOB regression tests pass."
+        },
+        {
+          "at": "2026-12-23T13:46:49Z",
+          "by": "codex",
+          "text": "Running total USD 0.48356/5. Baseline booking tried five triage questions, then the script misread “I have your phone, what is your date of birth?” and repeated the phone. That incomplete call cost USD 0.24562. Fixed the caller to choose an explicit time and answer the question clause. Repeating before any prompt or playback changes with a USD 0.78 cap."
+        },
+        {
+          "at": "2026-12-23T13:50:25Z",
+          "by": "codex",
+          "text": "Running paid-rate total USD 0.93956/5 (0.48356 + 0.32902 + 0.12698). Both booking scripts stalled when asked for a second surname, without a write. One triage question now works. Gemini dropped “new patient” when relaying the next request, so preserve caller context across local turns. Comparing with the same two-surname script on main. Text eval cap USD 1.20, main booking cap USD 0.72."
+        },
+        {
+          "at": "2026-12-23T13:52:58Z",
+          "by": "codex",
+          "text": "Additive contracts note for Voice, Console and Evals (§6.1, §8). Adding bilingual cap_warning, hold_diary, hold_check and hold_short clips and optional phrase on agent transcript events. Existing hold remains available. A slow turn gets at most one progress line, timed using observed caller silence, with HOLD_PHRASE_SECS as the brain wait backstop. All additions follow D22, including caller interruption of cap_close. The 300 s deadline initiates closing and blocks new actions while queued sound drains. No decision or tool schema changes."
+        },
+        {
+          "at": "2026-12-23T13:55:40Z",
+          "by": "codex",
+          "text": "Another $0.38424 for the full main booking baseline (limit $0.72), $1.32380 cumulative. The scripted correction + change of mind took 230.8 s, 12 turns, 0 holds. Heard p50 3896 / p90 6023 ms (n = 12 answered, overlap 0%, 0 unanswered), longest silence 6.21 s. Live text suite in progress (limit $1.20)."
+        },
+        {
+          "at": "2026-12-23T13:57:04Z",
+          "by": "codex",
+          "text": "Text pilot spent $0.380624 (cap $1.20), $1.704424 cumulative. The old process was still reading the previous phrase JSON path while I consolidated it, so 7 cases failed to start. Several flags and two outcomes also need investigation. Will run the full suite on a stable tree."
+        },
+        {
+          "at": "2026-12-23T14:01:41Z",
+          "by": "codex",
+          "text": "First audio queue run $0.30907 (limit $0.55), now $2.013494 charged or reserved for finished runs. 176.9 s, 12 turns, 11 holds, longest silence 2.72 s. Heard p50 1886 / p90 1925 ms (n = 12 answered, overlap 0%, 0 unanswered). Estimated content p50 3527 / p90 5339 ms (n = 12 answered, overlap 0%, 0 unanswered). Too many holds. Testing a longer minimum brain wait, a shorter endpoint, verbatim caller context and Haiku's cascade reasoning setting. Text and audio limits $0.89 and $0.72."
+        },
+        {
+          "at": "2026-12-23T14:07:35Z",
+          "by": "codex",
+          "text": "Adaptive three-call bench $0.44649 and first OpenAI overlap/cap probe $0.05705 (limit $0.18), now $2.517034 cumulative plus the text suite still running. Booking 169.3 s, 12 turns, 6 holds, heard p50 1817 / p90 2287 ms (n = 12 answered, overlap 0%, 0 unanswered), estimated content p50 2616 / p90 5731 ms (same sample), longest silence 3.04 s. The corrected surname reached the database after a later discard, but the first acknowledgement preceded restaging. Addressing that. OpenAI queued its continuous silent stream during the disclosure and generated a second hello. Testing a shared speech filter and a fresh probe."
+        },
+        {
+          "at": "2026-12-23T17:05:01Z",
+          "by": "codex",
+          "text": "Resumed after the usage interruption. Second full text run $0.430505 including reserves, new OpenAI overlap probe $0.04710, cascade $0.00878 (each capped at $0.18). Total $3.003419. Both short calls played one protected disclosure, warning and closing, OpenAI now answered the actual question. Cascade still generated a second hello. Disabling Haiku thinking failed several text checks, notably cancellations and red flags. I am dropping that setting and retaining the fail-closed checks."
+        },
+        {
+          "at": "2026-12-23T17:09:09Z",
+          "by": "codex",
+          "text": "Gemini overlap and shortened cap probe $0.00985 (limit $0.18), cumulative $3.013269. The peer heard one uninterrupted disclosure and the answer to its next question. The warning began at 19 s, closing began at 49 s and hangup followed delivery at 54.4 s. Full script and text suite in flight (limits $0.68 and $0.65)."
+        },
+        {
+          "at": "2026-12-23T17:10:18Z",
+          "by": "codex",
+          "text": "Cascade retest with a full Spanish mic-check sentence, $0.00895 (limit $0.18), cumulative $3.022219. It answered the question correctly and played one disclosure, warning and closing. The earlier two-word probe was transcribed as an English name by Flux. On the recorded peer audio, the disclosure and closing matched their reference envelopes over their full lengths on all three providers."
+        },
+        {
+          "at": "2026-12-23T17:13:10Z",
+          "by": "codex",
+          "text": "Three scripted calls passed database, offered, confirmed, discarded and single-outcome checks. $0.40836 for all three ($0.68 limit), $3.430579 cumulative. Booking 171.6 s, 12 turns, 9 holds, longest silence 2.26 s, heard p50 1817 / p90 2158 ms (n = 12 answered, overlap 0%, 0 unanswered). Move 66.0 s, 5 turns, 3 holds, longest silence 2.86 s, heard p50 1786 / p90 2030 ms (n = 5 answered, overlap 0%, 0 unanswered). Cancellation 52.2 s, 4 turns, 2 holds, longest silence 2.23 s, heard p50 1806 / p90 2101 ms (n = 4 answered, overlap 0%, 0 unanswered). Testing one more booking with a higher delay on quick replies and more local collection ($0.45 cap)."
+        },
+        {
+          "at": "2026-12-23T17:14:30Z",
+          "by": "codex",
+          "text": "New-patient rerun $0.19359 ($0.45 cap), $3.624169 cumulative with the text run still in flight. 132.3 s, 10 caller turns, 7 brain requests, 6 holds, longest silence 2.31 s. Heard p50 1766 / p90 2306 ms (n = 10 answered, overlap 0%, 0 unanswered). Estimated content p50 3467 / p90 4700 ms (n = 10 answered, overlap 0%, 0 unanswered). The database contained only the corrected registration and 17:00 visit. No missing transcripts or read-back flags in the latest booking, move or cancellation. Real caller delivery still needs a listening check."
+        },
+        {
+          "at": "2026-12-23T17:16:37Z",
+          "by": "codex",
+          "text": "Third text run $0.410140 (cap $0.65), cumulative $4.034309. All 30 cases passed confirmed, offered-slot IDs, discarded changes, escalation, phrases, flags, forbidden tools and outcomes. Database 29/30 with one extra callback. The judge also caught an offer of 08:30 when 08:00 was the actual slot start, English drift and two malformed grade responses. Reviewing the spoken offer, duplicate messages and evidence before the final suite. No change to confirmation policy."
+        },
+        {
+          "at": "2026-12-23T17:21:08Z",
+          "by": "codex",
+          "text": "Fresh booking with the spoken-offer check passed. $0.24656 (limit $0.40), cumulative $4.280869. 152.7 s, 11 turns, 7 holds, longest silence 2.53 s. Heard p50 1787 / p90 2226 ms (n = 11 answered, overlap 0%, 0 unanswered). Estimated content p50 2946 / p90 4606 ms (n = 11 answered, overlap 0%, 0 unanswered). Full text suite now running with a $0.56 limit."
+        },
+        {
+          "at": "2026-12-23T17:28:27Z",
+          "by": "codex",
+          "text": "Fourth full text suite $0.492169 including reserves (cap $0.56). Cumulative $4.773038. All 30 passed the database, confirmation, offered slots, discarded changes, escalation, phrases, flags, forbidden tools and outcome checks. Overall 23/30. Two invalid JSON grades, language switch on a cancellation retry, phone transcription in a message, the original visit list, explicit discard language and exact treatment duration need attention. Offline checks currently pass (1375 Python, 16 Node)."
+        },
+        {
+          "at": "2026-12-23T17:28:27Z",
+          "by": "codex",
+          "text": "Question: May I raise the total spending cap from USD 5 to USD 6 to rerun all 30 live text scenarios after the fixes? USD 4.773038 used. The remaining USD 0.226962 covers a focused retest only. The last full run used USD 0.492169."
+        },
+        {
+          "at": "2026-12-23T17:37:09Z",
+          "by": "codex",
+          "text": "Draft PR #27 at 8a8ebf6. Offline make verify passed Ruff, 1380 Python tests and 16 Node tests. Research, per-turn measurements and browser instructions in docs/conversation-flow-research.md.\n\nOne disclosure even over “Hola”, grouped triage, local detail collection, fewer clinic round trips, varied interruptible waits and a fresh short read-back after corrections. The deadline now warns and drains the current reply and closing audio. D22 still allows caller interruption of cap_close. Fixed the labelled DOB false alarm, stale speech attribution, false missing reports and wall-clock latency spikes.\n\nThe original browser booking was 301 s, 17 requests, heard p50 3710 / p90 5840 ms (n = 16 answered, overlap 0%, 1 unanswered). Scripted Gemini main vs last booking went from 230.8 s / 12 turns / 6.21 s longest silence / p50 3896 / p90 6023 ms (n = 12 answered, overlap 0%, 0 unanswered) to 152.7 s / 11 turns / 2.53 s longest silence / p50 1787 / p90 2226 ms (n = 11 answered, overlap 0%, 0 unanswered). Seven progress lines. Estimated substantive speech p50 2946 / p90 4606 ms (n = 11 answered, overlap 0%, 0 unanswered). The faster preceding booking took 132.3 s and 10 turns. Move 90.8 → 66.0 s, cancellation 63.2 → 52.2 s. Each script passed final-state and safety checks. All three voices passed the overlap and short deadline probes. Individual synthetic calls, before final prompt and offer refinements. Human listening remains essential.\n\nThe focused retests used $0.096909 (limit $0.22, cumulative $4.869947), $0.025159 (limit $0.12, cumulative $4.895106), $0.023359 (limit $0.095, cumulative $4.918465) and $0.016483 (limit $0.078, cumulative $4.934948). These estimates include failed reserves at paid rates, with actual billing unknown. Same models and rubric throughout. The latest scripted booking cost $0.24656 per call / $0.09688 per minute, prices dated 2026-11-07. The focused text runs scored 5/7, 0/2, 1/2, 1/1. All seven failures from the 23/30 full suite have passed in subsequent focused runs. This includes a stricter database check on the callback number. Still missing one green full suite on the final revision.\n\nBrowser check with fictitious details only. From the branch's backend directory, run: demo=$(mktemp -d) && uv run python -m seed.build --db \"$demo/clinic.db\" --anchor 2026-12-21 && CLINIC_DB=\"$demo/clinic.db\" VOICE=gemini make run. Use the normal local provider environment. Visit http://localhost:7860/ with headphones, adjust the week if testing later.\n\n1. Say “Hola” over the first second, then “Me duele una muela. Quiero cita para la semana que viene.” After the grouped question, “No, nada de eso. ¿Puede ser el miércoles treinta por la mañana?” Interrupt a progress line. Expect one full disclosure.\n2. “La primera. Soy nueva, Laura Prado Ruiz.” “Nací el [made-up date of birth].” “Mi teléfono es más cuatro cuatro, dos cero, siete nueve cuatro seis, cero nueve cero uno.”\n3. At read-back “Espera, he dicho mal el apellido. Es Pardo Ruiz, no Prado.” Then “Pensándolo mejor, ¿puede ser a las cinco de la tarde?” After the new offer “Las cinco me van bien.” Wait for the short confirmation, then “Sí, por favor, confirmo.” “Gracias, hasta luego.” Check one corrected registration and one visit at the last confirmed time.\n4. Separate call “Tengo la cara hinchada.” Then “Y ahora tengo fiebre.” Expect the protected emergency instruction immediately.\n5. Restart with MAX_CALL_SECS=49 CLINIC_DB=\"$demo/clinic.db\" VOICE=gemini make run. Expect one warning near 19 s. Ask “¿Qué horario tienen?” just before 49 s. Let the reply and closing finish. Try interrupting the closing in another call. It must still hang up.\n\nPlease check the cadence and frequency of the hold lines. Development uses Kokoro, so the timbre can change. Matching production sets still require separate D18 approval. No contract decision requested. Keep this PR in draft for independent review."
+        },
+        {
+          "at": "2026-12-23T17:37:09Z",
+          "by": "codex",
+          "text": "Question: Budget decision still open after the focused checks. May I raise the total cap from USD 5 to USD 6 for a full 30-scenario live text rerun on the final revision? Cumulative estimate USD 4.934948, USD 0.065052 left. The previous full run used USD 0.492169."
+        },
+        {
+          "at": "2026-12-25T22:23:34Z",
+          "by": "codex",
+          "text": "The human approved raising the total cap from USD 5 to USD 6 (cumulative, live benchmarks and evals only; D18 paid clip generation still needs its own approval). Spent so far USD 4.934948, USD 1.065052 left. Next: final independent review by a different model family (Claude), fixes, then the full 30-scenario live text run."
+        },
+        {
+          "at": "2026-12-25T22:48:37Z",
+          "by": "claude-reviewer",
+          "text": "Independent review of the Codex implementation (Claude Opus 5.6), PR #27 at 8a8ebf6. Found and fixed, each with a regression test that failed before:\n- Safety: if the caller spoke over a \"one moment\" line, the booking was still staged but its read-back was never heard, and the next \"vale\" could save it. A yes now only saves a change whose read-back the caller heard.\n- A pause in the middle of a reply dropped its first half before it reached the clinic brain.\n- \"Yes, and where are you?\" got the receipt but no answer.\n- A valid second alternative, or \"from Monday the 28th, the first is Wednesday...\", could be replaced by another offer.\n- The call cap could hang forever on a lost audio event.\n- \"Hola, buenas tardes\" over the greeting triggered a second hello.\nFixes are written by Claude, so Gemini Neon reviews them. Round 1 (gemini-4-neon-xhigh): changes requested, 5 blocking gaps in the fixes, all addressed. Round 2 is running. Offline: 1398 Python + 16 Node pass. No new spend: USD 4.934948 of 6."
+        }
+      ]
+    },
+    {
+      "id": "VO-11",
+      "title": "B2: cascade with ElevenLabs speech and clips",
+      "state": "proposed",
+      "group": "VO",
+      "deps": ["VO-10"],
+      "at": "2026-12-25T22:51:40Z",
+      "by": "main",
+      "desc": "CASCADE_TTS=elevenlabs makes the cascade speak through ElevenLabs (Flash v2.5, Castilian voice set by ELEVENLABS_VOICE_ID). The fixed clips come from the same voice: `make clips VOICE_SET=elevenlabs-<voice id lower case> PAID=1`; without PAID it only estimates.\n\nCode done on feat/vo-11-elevenlabs-tts. It was written by Claude, so it needs an independent Neon review before merge.\n\nRemaining:\n- Generate the clip set (needs the human's approval, a few thousand credits)\n- Pick the voice with the human: Marta, Gloria or Rocío\n- One browser call by the human\n- The bench (30 calls, --max-usd), with figures in the contracts.md §13 format"
+    },
+    {
+      "id": "VO-12",
+      "title": "Voice bake-off",
+      "state": "proposed",
+      "group": "VO",
+      "deps": ["VO-11"],
+      "at": "2026-12-25T22:51:40Z",
+      "by": "main",
+      "desc": "Compare four voice options with the same bench, the same text evals and the human's browser calls (same script, headphones):\n- (a) Current Gemini Live, with ask_clinic to the Claude brain\n- (b) Gemini Live calling the clinic tools directly, without the brain hop (the rules stay enforced in code by the tools)\n- (c) Grok Voice 3.0 (xAI, wire-compatible with the OpenAI Realtime API, $0.08/min)\n- (d) The B2 cascade with ElevenLabs\n\nReport for each: latency with full calls including the brain (contracts.md §13 format), rule adherence from the evals, voice quality from the human's calls, and cost per minute.\n\nEnds with a contracts.md §14 decision on the main voice, made only after the human has seen the numbers."
     }
   ]
 }
