@@ -45,7 +45,7 @@ Rules:
 | VOICE | Option | What it is | Status |
 |---|---|---|---|
 | `gemini` | A1 | Gemini Live, speech to speech | Built (no tools yet). **Primary, provisional** |
-| `cascade` | B | Deepgram Flux speech-to-text, Claude Haiku 5.5, Kokoro speech on the host | Built (no tools yet). **Fallback** |
+| `cascade` | B | Deepgram Flux speech-to-text, Claude Haiku 5.5, Kokoro speech on the host. With `CASCADE_TTS=elevenlabs` (option **B2**), ElevenLabs speech instead (`ELEVENLABS_MODEL`, default `eleven_flash_v2_5`; `ELEVENLABS_VOICE_ID`) | Built (no tools yet). **Fallback**. B2 built, not yet measured (VO-11) |
 | `openai` | A2 | OpenAI GPT-Live-1 (`gpt-live-1`, Live API), speech to speech | Built, voice only: no tools, no brain hand-off (VO-08). Brain hand-off and the final comparison in VO-05 |
 | `none` | – | Silent stub: wires audio in and out, says nothing | Built. Plumbing tests only |
 
@@ -309,8 +309,8 @@ When `confirm_pending` runs on a `book`, `register_book`, `move` or `cancel`, th
 
 Prerecorded clips, one per phrase and language, in one set per voice: `backend/app/voice/clips/<voice_set>/<id>.<lang>.wav` (mono, 16-bit, 24 kHz). They are committed, so they play even when every provider is down. The text in this table is the source; change it here and regenerate. (Decision D18.)
 
-- **Voice sets.** Each layer names the set that sounds like its own voice, from its config: `kokoro-<KOKORO_VOICE>` for `cascade` (today `kokoro-ef_dora`), `gemini-<GEMINI_VOICE>` for `gemini` (today `gemini-kore`), `openai-<voice>` for `openai` once VO-05 picks a voice, lowercased. `none` needs no set. The active set is logged in `voice_config` (`voice_set`).
-- **Pluggable generator.** `make clips VOICE_SET=<set>` (default: the active `VOICE`'s set) renders every phrase in both languages through a generator module `app/voice/clipgen/<engine>.py` that exposes `render(text, lang, voice) -> bytes` (WAV in the format above). `kokoro` runs locally at no cost. A generator that calls a paid provider (`gemini`, `openai`) refuses to run without `--paid`, and is run only with the human's approval, recorded on the board.
+- **Voice sets.** Each layer names the set that sounds like its own voice, from its config: `kokoro-<KOKORO_VOICE>` for `cascade` (today `kokoro-ef_dora`), or `elevenlabs-<ELEVENLABS_VOICE_ID>` when `CASCADE_TTS=elevenlabs`, `gemini-<GEMINI_VOICE>` for `gemini` (today `gemini-kore`), `openai-<voice>` for `openai` once VO-05 picks a voice, lowercased. `none` needs no set. The active set is logged in `voice_config` (`voice_set`).
+- **Pluggable generator.** `make clips VOICE_SET=<set>` (default: the active `VOICE`'s set) renders every phrase in both languages through a generator module `app/voice/clipgen/<engine>.py` that exposes `render(text, lang, voice) -> bytes` (WAV in the format above). `kokoro` runs locally at no cost. A generator that calls a paid provider (`gemini`, `openai`, `elevenlabs`) refuses to run without `--paid` (`make clips … PAID=1`; without it, the script prints the clip and character count and stops), and is run only with the human's approval, recorded on the board.
 - **Manifest per set.** `clips/<voice_set>/manifest.json` records `voice_set`, the generator, its model and voice, and each clip's rendered text and SHA-256.
 - **Start-up check.** The call server checks the active `VOICE`'s set: every phrase in both languages present, the manifest's `voice_set` equal to the active one, and every rendered text equal to the table rendered from the seed (below). It refuses to start otherwise. `CLIPS_VOICE_SET` may point a development server at another set (for example the Kokoro set while no Gemini set exists); the server logs the override (`voice_config.clips_override`). The public server never runs with it: OP-02 launches only with `CLIPS_VOICE_SET` unset.
 - **No caller data.** Clip text holds only the fixed text and the clinic facts below, never anything from a call.
