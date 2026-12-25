@@ -32,6 +32,7 @@ from pipecat.transports.base_transport import BaseTransport
 
 from app import config
 from app.session import CallSession
+from app.voice.clipgen.elevenlabs import checked_key
 from app.voice.clips import active_set
 from app.voice.common import ClinicFunction, UsageLogger, clinic_tools, control_for, run_pipeline
 from app.voice.playout import ModelPlayout
@@ -97,11 +98,9 @@ def tts_price_model() -> str:
 
 def make_tts():
     if tts_engine() == "elevenlabs":
-        if not config.ELEVENLABS_API_KEY:
-            raise ValueError("CASCADE_TTS=elevenlabs needs ELEVENLABS_API_KEY in .env")
         # No language: the model reads Spanish and English replies in the same voice.
         return ElevenLabsTTSService(
-            api_key=config.ELEVENLABS_API_KEY,
+            api_key=checked_key(config.ELEVENLABS_API_KEY),
             settings=ElevenLabsTTSService.Settings(
                 voice=config.ELEVENLABS_VOICE_ID, model=config.ELEVENLABS_MODEL
             ),
@@ -112,9 +111,15 @@ def make_tts():
 
 
 def warm_up() -> None:
-    """Load the local Kokoro model before the first call (blocking). ElevenLabs needs none."""
+    """Check the voice before the first call (blocking).
+
+    Kokoro: load the local model. ElevenLabs: refuse to start without a usable key,
+    so a missing key stops the server instead of failing the first caller.
+    """
     if tts_engine() == "kokoro":
         make_tts()
+    else:
+        checked_key(config.ELEVENLABS_API_KEY)
 
 
 async def run_call(transport: BaseTransport, session: CallSession) -> None:

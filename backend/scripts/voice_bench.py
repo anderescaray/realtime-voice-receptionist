@@ -76,6 +76,18 @@ EXPECTED_USD_PER_CALL = {
     "gemini": 0.05,
     "openai": 0.05 * 1.5,  # gpt-live-1 at $0.05/min
 }
+# Agent speech in one scripted call, for hosted TTS priced per character (B2).
+EXPECTED_TTS_CHARS_PER_CALL = 1500
+TTS_PRICE_ROWS = {"elevenlabs": f"elevenlabs-{config.ELEVENLABS_MODEL}"}
+
+
+def expected_usd(health: dict) -> float:
+    """What the next call may cost: the layer's estimate plus hosted speech, if any."""
+    usd = EXPECTED_USD_PER_CALL.get(health["voice"], 0.0)
+    row = TTS_PRICE_ROWS.get(health.get("tts") or "")
+    if row:
+        usd += EXPECTED_TTS_CHARS_PER_CALL * call_costs.TTS_PER_MCHAR[row] / 1e6
+    return usd
 
 
 class Tape:
@@ -343,8 +355,9 @@ async def main() -> None:
     parser.add_argument("--max-usd", type=float, default=0.40)
     args = parser.parse_args()
 
-    voice_layer = (await asyncio.to_thread(get, args.port, "/health"))["voice"]
-    expected = EXPECTED_USD_PER_CALL.get(voice_layer, 0.0)
+    health = await asyncio.to_thread(get, args.port, "/health")
+    voice_layer = health["voice"]
+    expected = expected_usd(health)
     lines = voice_lines()
     spent, done, all_latencies = 0.0, [], []
     for i in range(args.calls):

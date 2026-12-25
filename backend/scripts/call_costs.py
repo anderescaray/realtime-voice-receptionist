@@ -91,6 +91,7 @@ class CallReport:
     voice: str = "?"
     stt: str = ""
     s2s: str = ""
+    tts: str = ""
     secs: float = 0.0
     stt_usd: float = 0.0
     llm_usd: float = 0.0
@@ -122,7 +123,11 @@ class CallReport:
     @property
     def label(self) -> str:
         model = self.stt or self.s2s
-        return f"{self.voice}:{model}" if model else self.voice
+        label = f"{self.voice}:{model}" if model else self.voice
+        if self.voice == "cascade":
+            # Calls logged before B2 have no `tts`: they all spoke with Kokoro.
+            label += f"+{(self.tts or 'kokoro').split(':')[0]}"
+        return label
 
 
 def stt_rate(model: str, language: str) -> float | None:
@@ -167,6 +172,7 @@ def report(path: Path) -> CallReport:
             r.voice = e.get("voice", "?")
             r.stt = e.get("stt", "")
             r.s2s = e.get("s2s", "")
+            r.tts = e.get("tts", "")
             stt_language = e.get("stt_language", stt_language)
         elif kind == "call_ended":
             r.secs = e["duration_secs"]
