@@ -6,7 +6,13 @@ from datetime import datetime
 
 from app import clinic
 from app.negatives import normalise_words
-from app.readback import DateMention, TimeMention, check_readback, find_mentions
+from app.readback import (
+    DateMention,
+    TimeMention,
+    check_readback,
+    find_mentions,
+    mention_agrees,
+)
 from app.session import CallSession
 from app.spoken import MADRID, spoken_date, spoken_time
 
@@ -14,8 +20,14 @@ from app.spoken import MADRID, spoken_date, spoken_time
 def _option_matches(option: str, slots: list[dict], existing: tuple[datetime, ...]) -> bool:
     # Only interpret one start per alternative. A move can also name an
     # existing visit, which is not part of this availability result.
-    if sum(isinstance(m, TimeMention) for m in find_mentions(option)) != 1:
+    mentions = find_mentions(option)
+    times = [i for i, m in enumerate(mentions) if isinstance(m, TimeMention)]
+    if len(times) != 1:
         return True
+    # "From Monday the 28th, the first is Wednesday the 30th at ten": the date
+    # next to the time is the offer, an earlier one only gives context.
+    dates = [m for m in mentions[: times[0]] if isinstance(m, DateMention)]
+    offer = [*dates[-1:], mentions[times[0]]]
     words = " " + " ".join(normalise_words(option)) + " "
     named = set()
     for slot in slots:
@@ -28,7 +40,14 @@ def _option_matches(option: str, slots: list[dict], existing: tuple[datetime, ..
             named.add(name)
     return any(
         (not named or slot["practitioner_name"] in named)
-        and check_readback(datetime.fromisoformat(slot["start"]["iso"]), [option], existing) is None
+        and (
+            check_readback(datetime.fromisoformat(slot["start"]["iso"]), [option], existing) is None
+            or bool(dates)
+            and all(
+                mention_agrees(m, datetime.fromisoformat(slot["start"]["iso"]).astimezone(MADRID))
+                for m in offer
+            )
+        )
         for slot in slots
     )
 

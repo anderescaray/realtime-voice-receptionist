@@ -494,7 +494,7 @@ def _to_madrid(moment: datetime) -> datetime:
     return moment.astimezone(MADRID)
 
 
-def _mention_agrees(mention: TimeMention | DateMention, moment: datetime) -> bool:
+def mention_agrees(mention: TimeMention | DateMention, moment: datetime) -> bool:
     if isinstance(mention, TimeMention):
         if mention.minute != moment.minute:
             return False
@@ -532,9 +532,9 @@ def check_readback(
     only_other_time: int | None = None  # a time that agrees only with an also-allowed moment
     for idx, text in enumerate(cleaned):
         for mention in find_mentions(text, skip_birth_dates=True):
-            if not any(_mention_agrees(mention, moment) for moment in allowed):
+            if not any(mention_agrees(mention, moment) for moment in allowed):
                 return ReadbackVerdict(kind="wrong", heard=ordered(idx))
-            if _mention_agrees(mention, expected_local):
+            if mention_agrees(mention, expected_local):
                 matched_expected = True
                 if isinstance(mention, TimeMention):
                     matched_expected_time = True

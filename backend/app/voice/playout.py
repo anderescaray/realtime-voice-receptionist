@@ -28,7 +28,10 @@ SPEECH = (
     LLMFullResponseStartFrame,
     LLMFullResponseEndFrame,
 )
-GREETINGS = {"hola", "buenos dias", "buenas", "buenas tardes", "hello", "hi", "good morning"}
+GREETINGS = {
+    *("hola", "buenos", "buenas", "dias", "tardes", "noches"),
+    *("hello", "hi", "hey", "good", "morning", "afternoon", "evening"),
+}
 
 
 @dataclass
@@ -76,7 +79,9 @@ class ModelPlayout(FrameProcessor):
             self.pending.clear()
         if isinstance(frame, OpeningDone):
             self.opening = False
-            self.just_hello = " ".join(self.words) in GREETINGS
+            # Speech still under way or untranscribed is not just a hello.
+            waiting = self.control.caller or self.control.transcripts.open_segments
+            self.just_hello = bool(self.words) and GREETINGS.issuperset(self.words) and not waiting
             if not self.just_hello:
                 for queued in self.pending:
                     await self.push_frame(queued)

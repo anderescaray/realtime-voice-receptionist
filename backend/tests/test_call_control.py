@@ -229,7 +229,13 @@ async def test_goodbye_requires_resolution_and_can_reopen(call):
 
 @pytest.mark.parametrize(
     "text,spoken",
-    [("¡Hola!", False), ("Hello", False), ("Hola, me duele.", True), ("Quiero cita", True)],
+    [
+        ("¡Hola!", False),
+        ("Hello", False),
+        ("Hola, buenas tardes.", False),
+        ("Hola, me duele.", True),
+        ("Quiero cita", True),
+    ],
 )
 async def test_live_reply_waits_for_disclosure_and_only_hello_is_suppressed(call, text, spoken):
     from app.voice.playout import ModelPlayout, OpeningDone
@@ -264,3 +270,46 @@ def test_realtime_silent_padding_does_not_build_a_second_queue(call):
     for _ in range(32):
         gate.padding(silence)
     assert gate.padding(silence)
+
+
+async def test_more_speech_under_way_is_not_just_a_hello(call):
+    from app.voice.playout import ModelPlayout, OpeningDone
+
+    gate = ModelPlayout(call)
+    gate.push_frame = AsyncMock()
+    call.caller_said("Hola.")
+    await deliver(call, VADUserStartedSpeakingFrame())
+    await gate.process_frame(OpeningDone(), FrameDirection.DOWNSTREAM)
+    frame = TTSAudioRawFrame(audio=bytes(960), sample_rate=24000, num_channels=1)
+    await gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+    gate.push_frame.assert_awaited_once()
+
+
+async def test_stuck_audio_cannot_keep_a_call_open_past_the_cap(call, monkeypatch):
+    from app.voice import control
+
+    monkeypatch.setattr(control, "DRAIN_SPEECH_SECS", -100)
+    # No stop event for the model's speech, and no end marker for the closing.
+    await deliver(call, BotStartedSpeakingFrame())
+    call.session.elapsed.return_value = config.MAX_CALL_SECS
+    await asyncio.wait_for(call.tick(), 2)
+    call.worker.cancel.assert_awaited_once()
+    assert call.ended
+
+
+async def test_a_failed_recording_neither_stops_the_timer_nor_the_hangup(call, monkeypatch):
+    call.output.queue_frame.side_effect = RuntimeError("no output")
+    call.session.elapsed.return_value = config.MAX_CALL_SECS - 20
+    watch = asyncio.create_task(call.watch())
+    await asyncio.sleep(0.02)
+    assert call.warned and not watch.done()
+    call.playing.clear()
+    call.session.elapsed.return_value = config.MAX_CALL_SECS
+    await asyncio.wait_for(watch, 2)
+    call.worker.cancel.assert_awaited_once()
+
+
+async def test_no_half_minute_warning_when_only_seconds_are_left(call):
+    call.session.elapsed.return_value = config.MAX_CALL_SECS - 5
+    await call.tick()
+    assert not call.warned and not call.playing

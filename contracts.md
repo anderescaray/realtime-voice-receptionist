@@ -408,7 +408,7 @@ Separate from the response guard. When the agent's audio has ended and no non-ec
 
 ### 7.5 Other endings
 
-- **Call cap:** at `MAX_CALL_SECS` (default 300 s) → `end("cap_close")`, log `call_cap_reached`. The warning plays at the first natural pause about 30 s before the cap. Closing stops new requests and drains the current response and closing audio (§3.4).
+- **Call cap:** at `MAX_CALL_SECS` (default 300 s) → `end("cap_close")`, log `call_cap_reached`. The warning plays at the first natural pause about 30 s before the cap. It is skipped when under 12 s remain. Closing stops new requests and drains the current response and closing audio (§3.4).
 - **Goodbye:** when the agent's transcript closes the call (a goodbye after a saved change, a recorded no-action reason, or a taken message), the plumbing ends the call after `HANGUP_GRACE_SECS` (default 3 s). Any caller transcript in the grace window that is neither a goodbye nor echo (§7.7) cancels the hang-up. A busy tool holds it until the tool returns.
 - **Provider errors:** every layer passes provider failures to one function, `classify_provider_error(exc) -> category`, in `app/voice/common.py`:
 

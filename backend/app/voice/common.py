@@ -46,8 +46,7 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
                 turn = control.turn
                 original = request
                 if obs := control.transcripts:
-                    prior = obs.take_local_turns()
-                    current = obs.turn.words if obs.turn.delegated else ""
+                    prior, current = obs.take_local_turns()
                     if prior or (current and current != request):
                         details = {"current_request": current or request}
                         if prior:
@@ -59,10 +58,15 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
                 task = asyncio.create_task(brain.ask(request, language))
                 session.brain_tasks.add(task)
                 task.add_done_callback(session.brain_tasks.discard)
-                done, _ = await asyncio.wait({task}, timeout=control.delay(original))
-                if not done and not task.done():
-                    await control.hold(original, turn)
-                result = await asyncio.shield(task)
+                try:
+                    done, _ = await asyncio.wait({task}, timeout=control.delay(original))
+                    if not done and not task.done():
+                        await control.hold(original, turn)
+                    result = await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    # The caller spoke first. The work goes on, its reply is lost.
+                    brain.undelivered.add(task)
+                    raise
         except Exception as exc:
             result = unavailable(session, language, exc)
         control.expecting_reply()

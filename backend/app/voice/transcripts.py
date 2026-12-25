@@ -122,11 +122,19 @@ class Transcripts(BaseObserver):
                         if self.turn.start is None:
                             self.turn = Turn()
 
-    def take_local_turns(self) -> list[str]:
-        """Only completed voice-only exchanges, never the active reply."""
-        prior = [text for turn, text in self._local if turn.answered and not turn.delegated]
+    def take_local_turns(self) -> tuple[list[str], str]:
+        """Completed voice-only exchanges, then the caller's current reply.
+
+        A pause can split one reply into several speech segments. Those the agent
+        has not answered belong to the current reply, not to an earlier exchange.
+        """
+        local = [(turn, text) for turn, text in self._local if not turn.delegated]
         self._local.clear()
-        return prior
+        prior = [text for turn, text in local if turn.answered]
+        current = [text for turn, text in local if not turn.answered]
+        if self.turn.delegated and self.turn.words:
+            current.append(self.turn.words)
+        return prior, " ".join(current)
 
     def continues_sentence(self, start: float) -> bool:
         # Gemini can deliver one final covering several Silero speech bursts.

@@ -557,7 +557,7 @@ async def test_local_turn_preserves_new_patient_context_once(tmp_path):
         "earlier_caller_details_never_consent": ["Soy nueva."],
         "current_request": "No.",
     }
-    assert not obs.take_local_turns() and s.last_caller_text.text == "No."
+    assert obs.take_local_turns()[0] == [] and s.last_caller_text.text == "No."
     await obs.close()
 
 
@@ -581,5 +581,30 @@ async def test_current_words_take_priority_over_an_incomplete_summary(tmp_path):
     assert json.loads(brain.ask.call_args.args[0]) == {
         "current_request": "Soy nueva. Laura Prado.",
         "voice_summary": "Laura Prado",
+    }
+    await obs.close()
+
+
+async def test_a_pause_does_not_lose_the_first_half_of_a_reply(tmp_path):
+    import json
+
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    brain = AsyncMock()
+    tool = common.ask_clinic_tool(s, brain)
+    s.control.transcripts = obs
+    for t, text in [(1, "Soy Laura Prado."), (4, "Nací el tres de mayo.")]:
+        await send(t, VADUserStartedSpeakingFrame())
+        await send(t + 1, TranscriptionFrame(text, "", ""), FrameDirection.UPSTREAM)
+        await send(t + 2, VADUserStoppedSpeakingFrame())
+    await send(7, ask_frame())
+    await tool.handler(
+        SimpleNamespace(
+            arguments={"language": "es", "request": "Laura"}, result_callback=AsyncMock()
+        )
+    )
+    assert json.loads(brain.ask.call_args.args[0]) == {
+        "current_request": "Soy Laura Prado. Nací el tres de mayo.",
+        "voice_summary": "Laura",
     }
     await obs.close()

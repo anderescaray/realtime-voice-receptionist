@@ -1,4 +1,5 @@
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -363,3 +364,114 @@ def test_move_overview_keeps_unrelated_treatment_details_private():
     assert move_dates(offer, visits[:1], slots, "es") == offer
     visits[0]["treatment"] = "extraction"
     assert move_dates(offer, visits, slots, "es") == offer
+
+
+def booked(tmp_path):
+    from tests.session_fixtures import find_bookable_slot, find_patient_id
+
+    s = make_session(tmp_path, db_path=build_seeded_db(tmp_path), voice="gemini")
+    patient = find_patient_id(s.db)
+    s.identify(patient)
+    slot = find_bookable_slot(s.db, now=s.now, patient_id=patient)
+    slot_id = s.offer_slot(slot)
+    return s, action("book", slot_id=slot_id, patient_id=patient, treatment=slot.treatment)
+
+
+async def test_a_readback_lost_to_barge_in_cannot_be_confirmed(tmp_path):
+    from types import SimpleNamespace
+
+    from app.voice import common
+
+    s, book = booked(tmp_path)
+    gate, started = asyncio.Event(), asyncio.Event()
+    replies = iter(
+        [
+            book,
+            action("confirm_pending"),
+            {"content": [{"type": "text", "text": "¿La guardo?"}]},
+            action("confirm_pending"),
+        ]
+    )
+
+    async def reply(*args, **kwargs):
+        started.set()
+        await gate.wait()
+        return next(replies)
+
+    fake = AsyncMock()
+    fake.reply.side_effect = reply
+    tool = common.ask_clinic_tool(s, Brain(s, llm=fake))
+
+    def ask(text):
+        s.log("transcript", role="caller", text=text)
+        args = {"request": text, "language": "es"}
+        return tool.handler(SimpleNamespace(arguments=args, result_callback=AsyncMock()))
+
+    # The caller says "vale" to the progress line while the booking is staged.
+    first = asyncio.create_task(ask("La primera"))
+    await started.wait()
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    gate.set()
+    await asyncio.gather(*s.brain_tasks)
+    assert s.pending
+    await ask("Vale, sí")
+    assert s.pending and not s.has_saved()
+    assert "before hearing your last reply" in str(fake.reply.call_args.args[1])
+    await ask("Sí, guárdela")
+    assert s.has_saved()
+    s.finish()
+
+
+async def test_a_question_next_to_the_yes_is_answered(tmp_path):
+    s, book = booked(tmp_path)
+    fake = AsyncMock()
+    answer = "Reservada. Estamos en la calle Mayor."
+    fake.reply.side_effect = [
+        book,
+        action("confirm_pending"),
+        {"content": [{"type": "text", "text": answer}]},
+    ]
+    brain = Brain(s, llm=fake)
+    await brain.ask("La primera", "es")
+    text = "Sí, por favor. ¿Y dónde están?"
+    s.log("transcript", role="caller", text=text)
+    assert (await brain.ask(text, "es"))["say"] == answer
+    assert s.has_saved()
+    s.finish()
+
+
+async def test_two_searches_can_each_supply_an_alternative(tmp_path):
+    from datetime import timedelta
+
+    s = make_session(tmp_path, db_path=build_seeded_db(tmp_path))
+    days = [(s.now + timedelta(days=n)).date().isoformat() for n in (1, 9)]
+    searches = [
+        action("search_availability", treatment="checkup", after=d)["content"][0] for d in days
+    ]
+    fake = AsyncMock()
+
+    async def reply(system, messages, specs, *, tool_choice):
+        if len(messages) == 1:
+            return {"content": [{**c, "id": str(i)} for i, c in enumerate(searches)]}
+        found = [json.loads(r["content"])["slots"][0] for r in messages[-1]["content"]]
+        spoken = [f["start"]["spoken"] for f in found]
+        assert spoken[0] != spoken[1]
+        fake.said = f"Tengo el {spoken[0]} o el {spoken[1]}."
+        return {"content": [{"type": "text", "text": fake.said}]}
+
+    fake.reply.side_effect = reply
+    assert (await Brain(s, llm=fake).ask("¿Qué hay?", "es"))["say"] == fake.said
+
+
+def test_a_date_given_as_context_does_not_replace_a_valid_offer():
+    from app.confirmation import checked_offer
+
+    slot = {
+        "start": {"iso": "2026-12-30T10:00:00+01:00", "spoken": "miércoles 30 a las diez"},
+        "practitioner_name": "Dra. Marta Ferrer",
+    }
+    good = "Desde el lunes veintiocho, lo primero es el miércoles treinta a las diez."
+    assert checked_offer(good, [slot], "es") == good
+    wrong = "Desde el lunes veintiocho, lo primero es el martes veintinueve a las diez."
+    assert checked_offer(wrong, [slot], "es") != wrong

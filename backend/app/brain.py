@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import secrets
+import weakref
 from contextlib import suppress
 from datetime import datetime
 from typing import Protocol
@@ -77,6 +78,11 @@ class Brain:
         self._system = None
         self._readback: Readback | None = None
         self._listed_visits = False
+        # The staged change whose read-back reached the voice, and the request
+        # that carried it. A request cut off by the caller never delivers its reply.
+        self._read_key = None
+        self._last_request = None
+        self.undelivered = weakref.WeakSet()
 
     async def ask(self, request: str, language: str) -> dict:
         start = self.session.elapsed()
@@ -84,6 +90,9 @@ class Brain:
             self.session.log("brain_request", request=request, language=language)
             async with asyncio.timeout(config.BRAIN_TIMEOUT_SECS), self._lock:
                 result = await self._run(request)
+                pending = self.session.pending
+                self._read_key = pending.operation_key if pending else None
+                self._last_request = asyncio.current_task()
         except Exception as exc:
             result = unavailable(self.session, language, exc)
         with suppress(Exception):
@@ -106,7 +115,16 @@ class Brain:
                 "Caller language: English. Reply in English unless asked to switch.\n" + request
             )
         caller = self.session.last_caller_text
-        phone = _explicit_contact(caller.text) if caller and caller.text in request else None
+        words = caller.text if caller and caller.text in request else ""
+        phone = _explicit_contact(words)
+        # Barge-in over a progress line drops the reply but not the work. The
+        # caller cannot agree to a read-back they never heard.
+        unheard = self._last_request in self.undelivered
+        if unheard:
+            content = (
+                "The caller spoke before hearing your last reply. Say again what matters.\n"
+                + content
+            )
         messages = [*self.history, {"role": "user", "content": content}]
         remaining = 6
         staged_here = False
@@ -204,7 +222,9 @@ class Brain:
             for call, entry in zip(calls, results, strict=True):
                 if remaining:
                     remaining -= 1
-                    if staged_here and call["name"] == "confirm_pending":
+                    pending = self.session.pending
+                    unread = pending and (unheard or pending.operation_key != self._read_key)
+                    if call["name"] == "confirm_pending" and (staged_here or unread):
                         entry["content"] = "Read the pending change and wait for a new caller turn."
                         continue
                     if phone and call["name"] == "take_message":
@@ -246,7 +266,8 @@ class Brain:
                         if name == "list_appointments":
                             visits = result["appointments"]
                         if name == "search_availability":
-                            offer_slots = result["slots"]
+                            # Parallel searches can each supply one alternative.
+                            offer_slots = [*result["slots"], *offer_slots]
                             # Keep the complete result in the tool log. The spoken
                             # offer only needs start times. Adjacent end times
                             # are easy to mistake for the next available start.
@@ -254,13 +275,18 @@ class Brain:
                                 **result,
                                 "slots": [
                                     {key: value for key, value in slot.items() if key != "end"}
-                                    for slot in offer_slots
+                                    for slot in result["slots"]
                                 ],
                             }
                         if name in ("book", "cancel", "move", "take_message"):
                             offer_slots = []
                         if name in ("register_patient", "book", "move", "cancel"):
                             staged_here = True
+                            self._read_key = None
+                        if name == "confirm_pending":
+                            self._readback = None
+                            # "Yes, and where are you?" still needs an answer.
+                            terminal = terminal and "?" not in words
                         if terminal and call is calls[-1] and not phrase and not switch:
                             direct = self._spoken_result(name, result)
                     else:
@@ -294,7 +320,6 @@ class Brain:
     def _spoken_result(self, name: str, result: dict) -> str | None:
         """Only terminal, successful actions can skip the next inference."""
         if name == "confirm_pending":
-            self._readback = None
             answer = receipt(result["change"], self.session.language)
             if self.session.emergency_referred and result["change"] in ("register_book", "book"):
                 answer += (

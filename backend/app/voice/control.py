@@ -2,9 +2,11 @@
 
 import asyncio
 import re
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from loguru import logger
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -40,6 +42,10 @@ GOODBYE = re.compile(
     r"have a (nice|good) day|take care)\b[\s!.…]*$",
     re.I,
 )
+
+DRAIN_SPEECH_SECS = 15
+# Below this, "half a minute left" would be wrong. The closing line is enough.
+WARNING_MIN_SECS = 12
 
 
 def hold_delay(request: str, silence: float) -> float:
@@ -241,18 +247,30 @@ class CallControl(BaseObserver):
         if self.closing:
             return
         self.closing = True
-        while self.draining:
-            await asyncio.sleep(0.05)
-        self.ending_audio = True
-        if phrase_id:
-            await self.play(phrase_id)
-            while self.playing:
-                await asyncio.sleep(0.05)
-        # Allow the WebRTC receiver to play the tail in its jitter buffer.
-        await asyncio.sleep(0.3)
+        try:
+            # One full brain request plus its spoken reply. A stuck audio event or a
+            # model that never stops talking must not keep a paid call open.
+            await self.settle(lambda: self.draining, config.BRAIN_TIMEOUT_SECS + DRAIN_SPEECH_SECS)
+            self.ending_audio = True
+            if phrase_id:
+                await self.play(phrase_id)
+                queued = sum(p.clip.seconds for p in self.playing.values())
+                await self.settle(lambda: self.playing, queued + DRAIN_SPEECH_SECS)
+            # Allow the WebRTC receiver to play the tail in its jitter buffer.
+            await asyncio.sleep(0.3)
+        except Exception:
+            logger.exception("closing audio failed")
         self.ended = True
         self.session.log("agent_hung_up", phrase=phrase_id)
         await self.worker.cancel()
+
+    async def settle(self, busy, limit):
+        deadline = time.monotonic() + limit
+        while busy():
+            if time.monotonic() >= deadline:
+                logger.warning(f"call {self.session.call_id}: audio still open after {limit:.0f}s")
+                return
+            await asyncio.sleep(0.05)
 
     async def tick(self):
         now = self.session.elapsed()
@@ -266,13 +284,17 @@ class CallControl(BaseObserver):
             if self.goodbye_at is not None:
                 if now >= self.goodbye_at:
                     await self.end(None)
-            elif remaining <= 30 and not self.warned:
+            elif WARNING_MIN_SECS < remaining <= 30 and not self.warned:
                 self.warned = True
                 await self.play("cap_warning")
 
     async def watch(self):
         while not self.closing:
-            await self.tick()
+            try:
+                await self.tick()
+            except Exception:
+                # The call cap depends on this loop.
+                logger.exception("call timer failed")
             await asyncio.sleep(0.05)
 
     async def nudge(self) -> None:
