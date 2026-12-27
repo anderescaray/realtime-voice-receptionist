@@ -149,6 +149,7 @@ async def test_hanging_up_waits_for_a_browser_still_connecting(quick, tmp_path, 
     monkeypatch.setattr(config, "VOICE", "none")
     monkeypatch.setattr(config, "TURNSTILE_DISABLED", True)
     monkeypatch.setattr(server, "limit", server.admission.DailyLimit())
+    monkeypatch.setattr(server, "attempts", server.admission.AttemptLimit())
     browser = RTCPeerConnection(RTCConfiguration(iceServers=[]))  # offline
     browser.addTransceiver("audio")
     browser.createDataChannel("control")

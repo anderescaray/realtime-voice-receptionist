@@ -21,6 +21,7 @@ function statusKey(phase: CallPhase, detail?: string): MessageKey {
   if (phase === "error") {
     if (detail === "mic-denied") return "callStatusMicDenied";
     if (detail === "daily-limit") return "callStatusDailyLimit";
+    if (detail === "too-many-attempts") return "callStatusTooManyAttempts";
     if (detail === "too-many-calls") return "callStatusTooManyCalls";
     if (detail === "server-error") return "callStatusServerError";
     return "callStatusConnectionFailed";

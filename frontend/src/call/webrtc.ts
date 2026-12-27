@@ -212,7 +212,9 @@ export async function startVoiceCall(options: StartCallOptions): Promise<VoiceCa
       if (closed) return publicHandle;
       cleanup();
       if (res.status !== 429) onPhase("error", "server-error");
-      else onPhase("error", refusal?.detail === "too_many_calls" ? "too-many-calls" : "daily-limit");
+      else if (refusal?.detail === "too_many_calls") onPhase("error", "too-many-calls");
+      else if (refusal?.detail === "too_many_attempts") onPhase("error", "too-many-attempts");
+      else onPhase("error", "daily-limit");
       return publicHandle;
     }
 

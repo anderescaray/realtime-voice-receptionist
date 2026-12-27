@@ -23,6 +23,8 @@ def verifier(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "CALLS_PER_VISITOR_PER_DAY", 1)
     monkeypatch.setattr(config, "CALLS_DIR", tmp_path)
     monkeypatch.setattr(server, "limit", admission.DailyLimit(lambda: NOW))
+    monkeypatch.setattr(server, "attempts", admission.AttemptLimit())
+    monkeypatch.setattr(config, "CALL_ATTEMPTS_PER_MINUTE", 10)
     monkeypatch.setattr(server, "run_call", AsyncMock())
 
     async def negotiate(body, callback):
@@ -246,3 +248,90 @@ async def test_concurrent_limits_cannot_be_zero(verifier, monkeypatch, setting):
     with pytest.raises(RuntimeError, match="at least 1"):
         async with server.lifespan(server.app):
             pytest.fail("server started without room for a call")
+
+
+async def test_attempts_are_limited_before_turnstile(verifier, monkeypatch):
+    monkeypatch.setattr(config, "CALL_ATTEMPTS_PER_MINUTE", 2)
+    now = 0.0
+    monkeypatch.setattr(server, "attempts", admission.AttemptLimit(lambda: now))
+    for _ in range(2):  # refused by Turnstile, and counted all the same
+        assert (await post("bad")).status_code == 403
+    verifier.reset_mock()
+    verifier.return_value = True
+    denied = await post("good")
+    assert denied.status_code == 429 and denied.json()["detail"] == "too_many_attempts"
+    verifier.assert_not_called()
+    assert server.limit.counts == {}
+    assert (await post("good", "192.0.2.3")).status_code == 200
+    now = 61.0
+    assert (await post("good")).status_code == 200
+    assert server.limit.counts == {"192.0.2.3": 1, "192.0.2.1": 1}
+
+
+def test_attempt_window_counts_refusals_and_is_bounded(monkeypatch):
+    monkeypatch.setattr(config, "CALL_ATTEMPTS_PER_MINUTE", 2)
+    now = 0.0
+    limit = admission.AttemptLimit(lambda: now, capacity=2)
+
+    def refused(visitor):
+        try:
+            limit.attempt(visitor)
+        except HTTPException as error:
+            assert (error.status_code, error.detail) == (429, "too_many_attempts")
+            return True
+        return False
+
+    assert [refused("a") for _ in range(3)] == [False, False, True]
+    now = 59.0
+    assert refused("a")
+    now = 61.0
+    assert not refused("a")  # only the attempt at 59 s is still recent
+    assert refused("a")
+    assert not refused("b")
+    assert refused("c") and len(limit.recent) == 2  # table full
+    assert len(limit.recent["a"]) == 2
+    now = 121.0
+    assert not refused("c") and list(limit.recent) == ["c"]
+
+
+async def test_attempt_limit_cannot_be_zero(verifier, monkeypatch):
+    monkeypatch.setattr(config, "CALL_ATTEMPTS_PER_MINUTE", 0)
+    monkeypatch.setattr(config, "VOICE", "none")
+    with pytest.raises(RuntimeError, match="CALL_ATTEMPTS_PER_MINUTE"):
+        async with server.lifespan(server.app):
+            pytest.fail("server started without room for an attempt")
+
+
+@pytest.mark.parametrize(
+    "peer,trusted",
+    [
+        ("::ffff:127.0.0.1", "127.0.0.1"),
+        ("127.0.0.1", "::ffff:127.0.0.1"),
+        ("::ffff:127.0.0.1", "::ffff:127.0.0.1"),
+    ],
+)
+async def test_visitors_behind_a_mapped_proxy_do_not_share_quota(
+    verifier, monkeypatch, peer, trusted
+):
+    monkeypatch.setattr(config, "TURNSTILE_DISABLED", True)
+    monkeypatch.setattr(config, "TRUSTED_PROXIES", {"", "localhost", trusted})
+    connect_as(monkeypatch, "a", "b")
+    transport = httpx.ASGITransport(app=server.app, client=(peer, 123))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+
+        async def call(visitor):
+            body = {"sdp": "fake", "type": "offer"}
+            headers = {"X-Forwarded-For": visitor}
+            return (await client.post("/api/offer", json=body, headers=headers)).status_code
+
+        assert await call("192.0.2.1") == 200
+        assert await call("192.0.2.2") == 200
+        assert await call("::ffff:192.0.2.1") == 429  # the first visitor again
+    assert server.limit.counts == {"192.0.2.1": 1, "192.0.2.2": 1}
+
+
+async def test_mapped_visitor_is_its_ipv4_address(verifier):
+    verifier.return_value = True
+    assert (await post("one", "::ffff:192.0.2.3")).status_code == 200
+    verifier.assert_awaited_with("one", "192.0.2.3")
+    assert (await post("two", "192.0.2.3")).status_code == 429

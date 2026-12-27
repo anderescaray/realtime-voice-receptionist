@@ -437,6 +437,7 @@ Separate from the response guard. When the agent's audio has ended and no non-ec
 | `HANGUP_GRACE_SECS` | 3 | Goodbye → hang up |
 | `MAX_CALL_SECS` | 300 | Call cap (built) |
 | `CALLS_PER_VISITOR_PER_DAY` | 5 | Calls one visitor can start per Madrid day (OP-01) |
+| `CALL_ATTEMPTS_PER_MINUTE` | 10 | Call attempts from one visitor in the last 60 s, refused ones included; checked before Turnstile (OP-01) |
 | `MAX_CONCURRENT_CALLS` | 5 | Calls open at once on the server (OP-01) |
 | `CONCURRENT_CALLS_PER_VISITOR` | 2 | Calls open at once from one visitor (OP-01) |
 | `BOOKING_HORIZON_DAYS` | 28 | Furthest day `search_availability` offers |

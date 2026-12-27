@@ -177,6 +177,9 @@ async function call() {
       request_data: { language: "es", turnstile_token: proof } }),
   });
   const refusal = res.status === 429 ? await res.json().catch(() => null) : null;
+  if (refusal?.detail === "too_many_attempts") throw new Error(lang === "es"
+    ? "Demasiados intentos seguidos. Espera un minuto y vuelve a probar."
+    : "Too many attempts in a row. Wait a minute and try again.");
   if (refusal?.detail === "too_many_calls") throw new Error(lang === "es"
     ? "Hay demasiadas llamadas abiertas ahora mismo. Inténtalo en unos minutos."
     : "Too many calls are open right now. Please try again in a few minutes.");

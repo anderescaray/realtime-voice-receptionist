@@ -42,6 +42,7 @@ steady_clock.install()
 CLEANUP_SECS = 2.0
 CONNECT_SECS = 10.0  # for a browser that has the answer to finish connecting
 limit = admission.DailyLimit()
+attempts = admission.AttemptLimit()
 ACTIVE: dict[str, CallSession] = {}  # by WebRTC peer-connection id
 VISITORS: dict[str, str] = {}  # quota key of each active call, by the same id
 TASKS: set[asyncio.Task] = set()
@@ -56,6 +57,8 @@ async def lifespan(app: FastAPI):
         if not config.TURNSTILE_DISABLED:
             raise RuntimeError("CALLS_PER_VISITOR_PER_DAY=0 requires TURNSTILE_DISABLED=1")
         logger.warning("Daily call limit disabled for local development")
+    if config.CALL_ATTEMPTS_PER_MINUTE < 1:
+        raise RuntimeError("CALL_ATTEMPTS_PER_MINUTE must be at least 1")
     if min(config.MAX_CONCURRENT_CALLS, config.CONCURRENT_CALLS_PER_VISITOR) < 1:
         raise RuntimeError("Concurrent call limits must be at least 1")
     if config.TURNSTILE_DISABLED:
@@ -176,6 +179,8 @@ async def call_config():
 @app.post("/api/offer")
 async def offer(body: dict, request: Request):
     ip = admission.visitor_ip(request)
+    visitor = admission.quota_key(ip)
+    attempts.attempt(visitor)  # before Cloudflare is asked anything
     data = body.get("request_data")
     data = data if isinstance(data, dict) else {}
     language = data.get("language")
@@ -183,7 +188,6 @@ async def offer(body: dict, request: Request):
         language = "es"
     body["request_data"] = {"language": language}
     await admission.check_token(data.pop("turnstile_token", None), ip)
-    visitor = admission.quota_key(ip)
     limit.check(visitor)
     admission.check_concurrent(visitor, VISITORS.values())
     connection = None

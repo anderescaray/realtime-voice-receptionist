@@ -29,6 +29,8 @@ describe("CallPanel", () => {
   it.each([
     ["daily_limit", "en", /try again tomorrow/],
     ["daily_limit", "es", /Vuelve mañana/],
+    ["too_many_attempts", "en", /Wait a minute/],
+    ["too_many_attempts", "es", /Espera un minuto/],
     ["too_many_calls", "en", /in a few minutes/],
     ["too_many_calls", "es", /en unos minutos/],
   ] as const)("shows the %s refusal in %s", async (detail, lang, message) => {

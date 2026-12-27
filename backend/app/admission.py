@@ -1,5 +1,7 @@
 """Single-process admission checks for browser calls."""
 
+import time
+from collections import deque
 from collections.abc import Callable, Iterable
 from datetime import datetime
 from ipaddress import IPv6Network, ip_address
@@ -11,18 +13,33 @@ from app import config
 from engine.store import MADRID
 
 
+def normalise(address: str) -> str:
+    """One spelling per address: a dual-stack socket reports IPv4 as ::ffff:a.b.c.d."""
+    if "%" in address:
+        raise ValueError(address)
+    parsed = ip_address(address)
+    return str(getattr(parsed, "ipv4_mapped", None) or parsed)
+
+
+def is_proxy(peer: str) -> bool:
+    for proxy in config.TRUSTED_PROXIES:
+        try:
+            if normalise(proxy) == normalise(peer):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def visitor_ip(request: Request) -> str:
     peer = request.client.host if request.client else "unknown"
-    if peer in config.TRUSTED_PROXIES:
+    if is_proxy(peer):
         # Same-host Caddy appends the direct client at the right edge.
         forwarded = request.headers.getlist("x-forwarded-for")
         if forwarded:
             peer = forwarded[-1].split(",")[-1].strip()
     try:
-        if "%" in peer:
-            raise ValueError
-        address = ip_address(peer)
-        return str(getattr(address, "ipv4_mapped", None) or address)
+        return normalise(peer)
     except ValueError:
         raise HTTPException(403, "invalid_client") from None
 
@@ -74,6 +91,39 @@ def check_concurrent(visitor: str, active: Iterable[str]) -> None:
         or visitors.count(visitor) >= config.CONCURRENT_CALLS_PER_VISITOR
     ):
         raise HTTPException(429, "too_many_calls")
+
+
+class AttemptLimit:
+    """Attempts per visitor in the last minute, whether or not they became a call."""
+
+    WINDOW_SECS = 60
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic, capacity: int = 10000):
+        self.clock = clock
+        self.capacity = capacity
+        self.recent: dict[str, deque[float]] = {}  # least recent visitor first
+
+    def attempt(self, visitor: str) -> None:
+        """Count this attempt, and refuse it if the visitor is over the limit."""
+        if unlimited():
+            return
+        now = self.clock()
+        while self.recent:
+            oldest = next(iter(self.recent))
+            if now - self.recent[oldest][-1] < self.WINDOW_SECS:
+                break
+            del self.recent[oldest]
+        times = self.recent.pop(visitor, None)
+        if times is None:
+            # Fail closed, like the daily table: eviction would forget a busy visitor.
+            if len(self.recent) >= self.capacity:
+                raise HTTPException(429, "too_many_attempts")
+            times = deque(maxlen=config.CALL_ATTEMPTS_PER_MINUTE)
+        over = len(times) == times.maxlen and now - times[0] < self.WINDOW_SECS
+        times.append(now)
+        self.recent[visitor] = times
+        if over:
+            raise HTTPException(429, "too_many_attempts")
 
 
 class DailyLimit:
