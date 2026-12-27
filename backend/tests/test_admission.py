@@ -84,12 +84,13 @@ async def test_admit_and_limit(verifier):
 
 
 @pytest.mark.parametrize("extra", [{"pc_id": "peer"}, {"restart_pc": True}, {"pc_id": None}])
-async def test_renegotiation_is_refused_before_anything_else(verifier, extra):
+async def test_renegotiation_is_refused_and_counts_as_an_attempt(verifier, monkeypatch, extra):
+    monkeypatch.setattr(config, "CALL_ATTEMPTS_PER_MINUTE", 2)
     transport = httpx.ASGITransport(app=server.app, client=("192.0.2.1", 123))
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         body = {"sdp": "fake", "type": "offer", **extra}
-        assert (await client.post("/api/offer", json=body)).status_code == 400
-    assert not server.attempts.recent
+        codes = [(await client.post("/api/offer", json=body)).status_code for _ in range(3)]
+    assert codes == [400, 400, 429]
     verifier.assert_not_called()
     server.webrtc.handle_web_request.assert_not_called()
 

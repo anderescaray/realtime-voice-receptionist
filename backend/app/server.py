@@ -198,12 +198,12 @@ async def call_config():
 
 @app.post("/api/offer")
 async def offer(body: dict, request: Request):
+    ip = admission.visitor_ip(request)
+    visitor = admission.quota_key(ip)
+    attempts.attempt(visitor)  # first, so every refusal below counts
     # Pages never renegotiate, and a restart would give a running call a new id.
     if "pc_id" in body or "restart_pc" in body:
         raise HTTPException(400, "renegotiation_not_supported")
-    ip = admission.visitor_ip(request)
-    visitor = admission.quota_key(ip)
-    attempts.attempt(visitor)  # before Cloudflare is asked anything
     data = body.get("request_data")
     data = data if isinstance(data, dict) else {}
     language = data.get("language")
