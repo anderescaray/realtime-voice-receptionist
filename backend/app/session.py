@@ -20,6 +20,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
+from loguru import logger
+
 from app import clinic, config, prompt
 from app.negatives import find_negative
 from app.phrases import phrase_text
@@ -269,6 +271,7 @@ class CallSession:
 
     _db_path: Path = field(default_factory=lambda: config.CLINIC_DB, repr=False)
     _db: sqlite3.Connection | None = field(default=None, init=False, repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
     _staging: Staging = field(init=False, repr=False)
     _slot_id_by_key: dict[tuple[str, datetime, str], str] = field(
         default_factory=dict, init=False, repr=False
@@ -353,7 +356,9 @@ class CallSession:
 
     @property
     def db(self) -> sqlite3.Connection:
-        """Lazily opened clinic SQLite connection, closed by `finish()`."""
+        """Lazily opened clinic SQLite connection, closed for good by `finish()`."""
+        if self._closed:
+            raise sqlite3.ProgrammingError("the call is finished")
         if self._db is None:
             self._db = open_db(self._db_path)
         return self._db
@@ -397,6 +402,12 @@ class CallSession:
         `last_caller_text` is updated whenever a `transcript` event with
         `role: "caller"` and without `echo: true` is written (contracts §5.2, §7.7).
         """
+        if self._closed:
+            # A voice layer that would not stop. Nothing may follow `call_ended`.
+            logger.warning(f"call {self.call_id}: dropped {kind} after the end")
+            return
+        if kind == "call_cap_reached" and "call_cap" in self._flags:
+            return
         t = round(self.elapsed(), 3)
         event = {"t": t, "kind": kind, **data}
         with self.log_path.open("a", encoding="utf-8") as f:
@@ -1074,6 +1085,7 @@ class CallSession:
 
             self.log("call_ended", duration_secs=round(self.elapsed(), 3))
         finally:
+            self._closed = True
             if self._db is not None:
                 try:
                     self._db.close()

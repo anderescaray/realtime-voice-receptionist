@@ -16,6 +16,7 @@ export type CallPhase =
 
 export type StartCallOptions = {
   language: LangCode;
+  turnstileToken?: string;
   deps: WebRtcDeps;
   onPhase: (phase: CallPhase, detail?: string) => void;
   /** Fired as soon as the session object exists so the UI can hang up while connecting. */
@@ -197,7 +198,7 @@ export async function startVoiceCall(options: StartCallOptions): Promise<VoiceCa
         body: JSON.stringify({
           sdp: pc.localDescription!.sdp,
           type: pc.localDescription!.type,
-          request_data: { language },
+          request_data: { language, turnstile_token: options.turnstileToken },
         }),
       });
     } catch {
@@ -207,9 +208,13 @@ export async function startVoiceCall(options: StartCallOptions): Promise<VoiceCa
 
     if (!res.ok) {
       if (closed) return publicHandle;
-      const shouldNotify = !closed;
+      const refusal = res.status === 429 ? await res.json().catch(() => null) : null;
+      if (closed) return publicHandle;
       cleanup();
-      if (shouldNotify) onPhase("error", "server-error");
+      if (res.status !== 429) onPhase("error", "server-error");
+      else if (refusal?.detail === "too_many_calls") onPhase("error", "too-many-calls");
+      else if (refusal?.detail === "too_many_attempts") onPhase("error", "too-many-attempts");
+      else onPhase("error", "daily-limit");
       return publicHandle;
     }
 

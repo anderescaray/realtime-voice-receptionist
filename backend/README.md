@@ -12,12 +12,31 @@ absences to another Monday. Every patient and phone number in the seed is synthe
 
 ```bash
 cp ../.env.example ../.env   # fill in DEEPGRAM_API_KEY and ANTHROPIC_API_KEY
-make run                     # http://localhost:7860
+HOST=127.0.0.1 TURNSTILE_DISABLED=1 CALLS_PER_VISITOR_PER_DAY=0 make run
 ```
+
+For local browser tests and the bench, the command above binds to loopback and
+disables Turnstile, the daily quota and the limits on attempts and simultaneous calls. Never expose this server through a public proxy.
+A zero quota requires both settings. The call duration cap and provider charges still apply.
 
 From WSL, open `http://localhost:7860` in Chrome on Windows. The page shows your
 microphone level, the agent's level and the latency you hear on every turn. The first
 start downloads the Kokoro voice (about 330 MB, into `~/.cache/pipecat/kokoro-onnx`).
+
+## Call limits
+
+Before a call starts, the server checks the visitor's attempts in the last minute
+(`CALL_ATTEMPTS_PER_MINUTE`, 10), Turnstile, their calls today
+(`CALLS_PER_VISITOR_PER_DAY`, 5) and the calls open now (`MAX_CONCURRENT_CALLS`, 5, and
+`CONCURRENT_CALLS_PER_VISITOR`, 2). A visitor is an IPv4 address or an IPv6 /64.
+
+**Known limitation:** the counts live in memory, so a restart clears them and a visitor
+gets a fresh daily quota. This is deliberate: storing visitor addresses is not worth it
+for this demo. The spending limits set at each provider are the backstop.
+
+**Scaling:** `MAX_CONCURRENT_CALLS` depends on the server's CPU (audio, turn detection and,
+with `cascade`, the local voice) and on each provider's concurrency and rate limits. The
+counters belong to one process, so running several servers would need a shared store.
 
 ## Voice layers
 
@@ -54,7 +73,7 @@ The server checks the recorded text, file format and every digest before startup
 Every call writes `data/calls/<call_id>.jsonl`: transcript, usage and latency per turn.
 
 ```bash
-make run                                                   # in one terminal
+HOST=127.0.0.1 TURNSTILE_DISABLED=1 CALLS_PER_VISITOR_PER_DAY=0 make run
 uv run python -m scripts.voice_bench --calls 5 --max-usd 0.10   # scripted Spanish callers
 make costs                                                 # latency by stage and $/min
 ```

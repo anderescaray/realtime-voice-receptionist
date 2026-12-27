@@ -409,6 +409,8 @@ Separate from the response guard. When the agent's audio has ended and no non-ec
 ### 7.5 Other endings
 
 - **Call cap:** at `MAX_CALL_SECS` (default 300 s) → `end("cap_close")`, log `call_cap_reached`. The warning plays at the first natural pause about 30 s before the cap. It is skipped when under 12 s remain. Closing stops new requests and drains the current response and closing audio (§3.4).
+  **Server backstop:** the call server cuts a call, whatever its voice layer, only if the layer has not closed it by `MAX_CALL_SECS` plus the longest that closing can take (`longest_close` in `app/voice/control.py`) plus 2 s for cleanup. It hangs up the browser, lets a running hand-off finish its save, and logs `call_cap_reached` if the layer has not. The event is written once per call. (OP-01.)
+- **Any ending hangs up the browser**, including a voice layer that fails at the start. If the WebRTC library's own close blocks, the server logs an error and does not wait for it: cancellation of the voice layer is requested, it gets 2 seconds to finish, and the slot is released all the same. After `call_ended` the session accepts no more log events or database access. (OP-01.)
 - **Goodbye:** when the agent's transcript closes the call (a goodbye after a saved change, a recorded no-action reason, or a taken message), the plumbing ends the call after `HANGUP_GRACE_SECS` (default 3 s). Any caller transcript in the grace window that is neither a goodbye nor echo (§7.7) cancels the hang-up. A busy tool holds it until the tool returns.
 - **Provider errors:** every layer passes provider failures to one function, `classify_provider_error(exc) -> category`, in `app/voice/common.py`:
 
@@ -434,6 +436,10 @@ Separate from the response guard. When the agent's audio has ended and no non-ec
 | `IDLE_PROMPT_MAX` | 2 | `still_there` prompts in a row before `idle_close` |
 | `HANGUP_GRACE_SECS` | 3 | Goodbye → hang up |
 | `MAX_CALL_SECS` | 300 | Call cap (built) |
+| `CALLS_PER_VISITOR_PER_DAY` | 5 | Calls one visitor can start per Madrid day (OP-01). Counts are in memory and restart with the server |
+| `CALL_ATTEMPTS_PER_MINUTE` | 10 | Call attempts from one visitor in the last 60 s, refused ones included; checked before Turnstile (OP-01) |
+| `MAX_CONCURRENT_CALLS` | 5 | Calls open at once on the server (OP-01) |
+| `CONCURRENT_CALLS_PER_VISITOR` | 2 | Calls open at once from one visitor (OP-01) |
 | `BOOKING_HORIZON_DAYS` | 28 | Furthest day `search_availability` offers |
 | `URGENCY_MIN_LEAD_MINUTES` | 120 | Shortest time from `session.now` to a same-day `urgency` slot (§5.3) |
 | `REVIEW_LINK_DAYS` | 7 | Review link lifetime (§11) |
@@ -601,6 +607,8 @@ CREATE TABLE review_links (token_sha256 TEXT PRIMARY KEY, call_id TEXT NOT NULL 
 **No overlapping appointments, enforced by the database.** SQLite has no exclusion constraint, so two triggers, `BEFORE INSERT` and `BEFORE UPDATE OF start_utc, end_utc, practitioner_id, status ON appointments`, `RAISE(ABORT, 'overlap')` when the new or changed row is `booked` and another `booked` row for the same practitioner, or the same patient, has `start_utc < NEW.end_utc AND end_utc > NEW.start_utc`. `BEGIN IMMEDIATE` serialises writers, so the trigger's check and the write cannot interleave. The store turns `overlap` into `slot_taken` or `patient_overlap`. EN-03 tests two concurrent bookings of one slot: exactly one succeeds.
 
 **Operation keys.** Each staged change gets `operation_key = "<call_id>:<n>"`, where `n` counts the changes staged in the call (1, 2, ...). The key and the write go in one transaction. A second save with a key already in `changes` writes nothing and returns the first result. A move is one `UPDATE` of the appointment; a cancel sets `status = 'cancelled'`. Neither deletes rows.
+
+**Nightly demo reset** (`make reset-demo`, OP-01). The demo returns to its seeded diary: every seeded appointment is restored, and a call-created appointment that overlaps a restored one is cancelled, because the seeded one wins. Other call-created data stays until the purge (§11). Each appointment cancelled this way gets a `changes` row with action `demo_reset`, the `call_id` of the call that created it, and `before` and `after` as in a cancel. Its key is `<call_id>:demo_reset:<appointment_id>:<time>`. The call's log and outcome do not change.
 
 **Registration plus booking.** When `book` extends a staged registration (§5.3), the pending change becomes `register_book`: one pending change and one `operation_key`. The log is append-only, so the session appends a second `staged` event with `change: register_book` and the same `operation_key` (its `details` hold both the patient and the booking); the earlier `staged` `register` line stays, and readers take the latest `staged` event per key. Saving writes two `changes` rows in one transaction: `action = 'register'` with key `<call_id>:<n>/register`, and `action = 'book'` with key `<call_id>:<n>`. The idempotency check looks up `<call_id>:<n>`; a registration-only change uses `<call_id>:<n>` for its single `register` row. `saved` and `discarded` carry `change: register_book` and the key `<call_id>:<n>`; `saved.change_ids` and `outcome.changes[]` list both rows' ids, register first, and a retry with `already_saved: true` returns the same pair.
 

@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock
 import numpy as np
 import pytest
 
+from app import config
 from evals.budget import BudgetExceeded, Meter
+from scripts import flow_bench
 from scripts.call_costs import report
 from scripts.flow_bench import gaps, next_line
 
@@ -100,3 +102,25 @@ def test_scenario_checks_reject_wrong_surname_and_stale_time():
     patient["last_name1"] = "Pardo"
     appointment["start_utc"] = "2026-12-30T07:00:00Z"
     assert "17:00" in next(errors_for("book", log, before, after))
+
+
+async def test_a_bench_call_runs_through_the_server(tmp_path, monkeypatch):
+    """Offline: a real local connection to the silent voice, so the caller hangs up."""
+
+    class Ear(flow_bench.AgentEar):
+        def __init__(self):
+            super().__init__()
+            self.onset.set()  # the silent voice never speaks
+
+    monkeypatch.setattr(config, "VOICE", "none")
+    monkeypatch.setattr(flow_bench, "ROOT", tmp_path)
+    monkeypatch.setattr(flow_bench, "AgentEar", Ear)
+    monkeypatch.setattr(flow_bench, "wait_reply", AsyncMock(return_value=""))
+    blip = np.full(960, 500, np.int16)
+    lines = {("em_alex", text): blip for text in flow_bench.LINES.values()}
+    usd, failures = await flow_bench.call("audio", lines, 1.0, tmp_path / "clinic.db")
+    assert usd == 0
+    assert "voice_error" not in failures and "Expected exactly one outcome" not in failures
+    (log,) = tmp_path.glob("*.jsonl")
+    kinds = [json.loads(line)["kind"] for line in log.read_text().splitlines()]
+    assert kinds[0] == "call_started" and kinds[-2:] == ["outcome", "call_ended"]

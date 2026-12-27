@@ -1,4 +1,4 @@
-.PHONY: run test lint verify costs seed console clips
+.PHONY: run test lint verify costs seed console clips reset-demo
 
 run:     ## start the call server on :7860
 	CLIPS_VOICE_SET=$${CLIPS_VOICE_SET-kokoro-ef_dora} uv run python -m app.server
@@ -30,3 +30,6 @@ MAX_USD ?= 1.50
 evals:
 	@test "$(LIVE)" = 1 || { echo "Real models require LIVE=1"; exit 2; }
 	uv run python -m evals.run --live --max-usd $(MAX_USD)
+
+reset-demo:  ## restore seeded appointments without purging call data
+	uv run python -m scripts.reset_demo

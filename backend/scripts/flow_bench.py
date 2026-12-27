@@ -240,7 +240,7 @@ async def call(case, lines, limit, db):
         db_path=db,
         calls_dir=ROOT,
     )
-    worker = asyncio.create_task(server.run_call(connection, session))
+    worker = asyncio.create_task(server.run_call(connection, session, connection.pc_id))
     said, heard, useful, silence = [], [], [], []
 
     async def monitor():

@@ -26,6 +26,38 @@ afterEach(() => {
 });
 
 describe("CallPanel", () => {
+  it.each([
+    ["daily_limit", "en", /try again tomorrow/],
+    ["daily_limit", "es", /Vuelve mañana/],
+    ["too_many_attempts", "en", /Wait a minute/],
+    ["too_many_attempts", "es", /Espera un minuto/],
+    ["too_many_calls", "en", /in a few minutes/],
+    ["too_many_calls", "es", /en unos minutos/],
+  ] as const)("shows the %s refusal in %s", async (detail, lang, message) => {
+    const user = userEvent.setup();
+    vi.stubGlobal("RTCPeerConnection", class {
+      iceGatheringState = "complete";
+      localDescription = { sdp: "x", type: "offer" };
+      addTransceiver = vi.fn();
+      createDataChannel = () => ({ addEventListener: vi.fn() });
+      addEventListener = vi.fn();
+      setLocalDescription = vi.fn();
+      createOffer = vi.fn();
+      close = vi.fn();
+    });
+    const offer = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ detail }, { status: 429 }));
+    vi.stubGlobal("fetch", offer);
+    render(<CallPanel lang={lang} />);
+    await user.click(screen.getByTestId("call-understand"));
+    await user.click(screen.getByTestId("call-main-button"));
+    await waitFor(() => expect(screen.getByTestId("call-status"))
+      .toHaveTextContent(message));
+    expect(JSON.parse(String(offer.mock.calls[0][1].body)).request_data)
+      .toEqual({ language: lang, turnstile_token: "offline-token" });
+    vi.unstubAllGlobals();
+  });
+
   it("does not call getUserMedia on render, checkbox tick, or before enabled click", async () => {
     const user = userEvent.setup();
     render(<CallPanel lang="es" reviewDays={7} />);

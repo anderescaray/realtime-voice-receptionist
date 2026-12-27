@@ -46,8 +46,23 @@ GOODBYE = re.compile(
 )
 
 DRAIN_SPEECH_SECS = 15
+# Lets the WebRTC receiver play what is left in its jitter buffer.
+JITTER_TAIL_SECS = 0.3
 # Below this, "half a minute left" would be wrong. The closing line is enough.
 WARNING_MIN_SECS = 12
+
+
+def longest_close(voice: str) -> float:
+    """The most time `CallControl.end` can take, whichever closing line it plays.
+
+    The server's backstop waits this long after the cap, so keep it in step with `end`.
+    """
+    if voice == "none":
+        return 0  # the stub neither speaks nor closes calls
+    recorded = clips.load(clips.active_set(voice)).items()
+    closing_line = max(clip.seconds for (phrase, _), clip in recorded if phrase.endswith("_close"))
+    drain = config.BRAIN_TIMEOUT_SECS + DRAIN_SPEECH_SECS
+    return drain + closing_line + DRAIN_SPEECH_SECS + JITTER_TAIL_SECS
 
 
 def hold_delay(request: str, silence: float) -> float:
@@ -279,8 +294,7 @@ class CallControl(BaseObserver):
                 await self.play(phrase_id)
                 queued = sum(p.clip.seconds for p in self.playing.values())
                 await self.settle(lambda: self.playing, queued + DRAIN_SPEECH_SECS)
-            # Allow the WebRTC receiver to play the tail in its jitter buffer.
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(JITTER_TAIL_SECS)
         except Exception:
             logger.exception("closing audio failed")
         self.ended = True

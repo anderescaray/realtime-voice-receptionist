@@ -115,13 +115,15 @@ describe("startVoiceCall", () => {
     const { deps, fetch } = buildDeps();
     await startVoiceCall({
       language: "en",
+      turnstileToken: "proof",
       deps,
       onPhase: () => {},
     });
     expect(fetch).toHaveBeenCalledOnce();
     const call = fetch.mock.calls[0] as unknown as [string, RequestInit];
     const body = JSON.parse(String(call[1].body));
-    expect(body.request_data).toEqual({ language: "en" });
+    expect(body.request_data).toEqual({ language: "en", turnstile_token: "proof" });
+    expect(body.turnstile_token).toBeUndefined();
     expect(body.language).toBeUndefined();
     expect(body.sdp).toBe("local");
   });
