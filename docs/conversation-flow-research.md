@@ -296,6 +296,7 @@ final revision.
 |---|---:|---:|
 | After the review fixes | 26/30 | 0.427020 |
 | After the overview, time-of-day and grade-order changes | 29/30 | 0.429822 |
+| Final code (`8a079c3`) | 29/30 | 0.427452 |
 
 The first run passed every deterministic check. In two of its four failures the
 judge's own reason said the criterion was met: the structured output made it
@@ -303,9 +304,15 @@ write the verdict before the reason. It now writes the reason first. The
 rubric, scenarios, models and thresholds did not change. The second run's
 failure was the phone number above. That scenario then passed on its own.
 Between the runs, the move scenario passed a focused check, and the
-new-patient one ran out of its small budget before grading. **There is still no
-single 30/30 run on the final revision.** Scenarios ran in parallel groups. The
-cumulative estimate is $5.876296 of the approved $6.
+new-patient one ran out of its small budget before grading. Scenarios ran in
+parallel groups.
+
+The final run passed every deterministic check in all 30 scenarios. Its one
+failure is a judge item in `new_patient-es-01`: the agent offered 9:00 before
+the caller had said she could only come in the afternoon, then offered 14:00
+and booked it. The prompt asks for the time of day first, but the model does
+not always follow it. **No run reached 30/30.** The cumulative estimate is
+$6.303748 of the approved $6.50.
 
 ## Browser listening check
 
