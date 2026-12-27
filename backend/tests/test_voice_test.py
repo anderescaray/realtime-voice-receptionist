@@ -67,7 +67,7 @@ def test_openai_make_llm_configures_service_without_connecting(tmp_path, monkeyp
     assert llm._receive_task is None
 
 
-async def test_openai_greeting_is_trailing_developer_message(tmp_path):
+async def test_openai_listens_while_the_clip_plays(tmp_path):
     from pipecat.adapters.llm.services.open_ai_live_adapter import OpenAILiveLLMAdapter
     from pipecat.services.openai.live.llm import _trailing_developer_text
 
@@ -77,21 +77,17 @@ async def test_openai_greeting_is_trailing_developer_message(tmp_path):
     context = openai.make_context(session)
     messages = context.get_messages()
 
-    assert messages
-    assert messages[-1]["role"] == "developer"
-    assert session.greeting in messages[-1]["content"]
+    assert messages == []
 
     params = await OpenAILiveLLMAdapter().get_llm_invocation_params(
         context, system_instruction=session.instructions()
     )
     opening = _trailing_developer_text(params["input"])
-    assert opening is not None and session.greeting in opening
+    assert opening is None
     assert params["instructions"] == session.instructions()
 
 
-async def test_openai_session_start_carries_instructions_and_opens_with_greeting(
-    tmp_path, monkeypatch
-):
+async def test_openai_session_start_carries_instructions_without_opening(tmp_path, monkeypatch):
     from pipecat.services.openai.live import events as live_events
 
     from app import config
@@ -116,10 +112,8 @@ async def test_openai_session_start_carries_instructions_and_opens_with_greeting
     assert start.store is False
     assert start.audio is not None and start.audio.output.voice == config.OPENAI_VOICE
     assert isinstance(start.delegation, live_events.ClientDelegationConfig)
-    # The greeting cue is held back for the opening, not sent as prior history.
     assert start.input is None
-    assert llm._opening_instruction is not None
-    assert session.greeting in llm._opening_instruction
+    assert llm._opening_instruction is None
 
 
 async def test_openai_usage_override_logs_live_seconds_and_skips_none(tmp_path, monkeypatch):

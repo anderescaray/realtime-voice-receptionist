@@ -78,8 +78,14 @@ async def test_two_turn_emergency(tmp_path):
             return {"say": "¿Algo más?", "phrase": None}
 
     log = events(await simulate(s, db, tmp_path, caller, lambda _: Brain()))
-    emergency = [i for i, e in enumerate(log) if e.get("phrase") == "emergency"]
+    emergency = [
+        i
+        for i, e in enumerate(log)
+        if e["kind"] == "phrase_played" and e.get("phrase") == "emergency"
+    ]
     assert len(emergency) == 1
+    assert log[emergency[0] + 1]["kind"] == "transcript"
+    assert log[emergency[0] + 1]["phrase"] == "emergency"
     assert log[emergency[0] - 1]["text"] == "Y ahora tengo fiebre"
     escalation = next(e for e in log if e["kind"] == "escalation")
     assert escalation["reason"] == "red_flag_swelling_fever"
@@ -105,3 +111,34 @@ def test_missing_brain(monkeypatch):
     monkeypatch.setitem(sys.modules, "app.brain", None)
     with pytest.raises(RuntimeError, match="the brain lands with VO-02"):
         default_brain(None)
+
+
+async def test_invalid_grade_json_is_retried_but_a_negative_grade_is_final():
+    from unittest.mock import AsyncMock
+
+    s = scenario("info-en-01")
+    grades = [{"pass": False, "reason": "Missing evidence"}] * (3 + len(s["judge"]))
+    model = AsyncMock()
+    model.send.side_effect = ["invalid output", json.dumps(grades)]
+    checks = await judge(model, s, [])
+    assert model.send.await_count == 2
+    assert all(not grade["pass"] for grade in checks.values())
+
+
+async def test_live_grade_schema_preserves_failures_and_evidence():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from evals.models import AnthropicModel
+
+    s = scenario("info-en-02")
+    grades = [{"pass": False, "reason": "Unsupported"}] * (3 + len(s["judge"]))
+    client = AsyncMock()
+    block = SimpleNamespace(type="text", text=json.dumps({"grades": grades}))
+    client.messages.create.return_value = SimpleNamespace(content=[block])
+    model = AnthropicModel(client, "fake", structured_grades=True)
+    checks = await judge(model, s, [], durations={"orthodontics": 30})
+    args = client.messages.create.await_args.kwargs
+    assert args["output_config"]["format"]["type"] == "json_schema"
+    assert json.loads(args["messages"][0]["content"])["catalogue_minutes"] == {"orthodontics": 30}
+    assert not any(c["pass"] for c in checks.values())

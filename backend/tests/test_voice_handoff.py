@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -31,7 +32,7 @@ async def test_gemini(monkeypatch, tmp_path):
         return result
 
     monkeypatch.setattr(config, "GOOGLE_API_KEY", "fake")
-    monkeypatch.setattr(gemini, "Brain", lambda s: SimpleNamespace(ask=ask))
+    monkeypatch.setattr(gemini, "Brain", lambda s: SimpleNamespace(ask=ask, undelivered=set()))
     monkeypatch.setattr(config, "GEMINI_MODEL", "gemini-3.8-live")
     service = gemini.make_llm(session)
     service._sync_registered_tool_handlers(None)
@@ -50,7 +51,7 @@ async def test_gemini(monkeypatch, tmp_path):
     )
     callback.assert_awaited_once_with(result)
     assert not session.control.is_busy
-    with pytest.raises(NotImplementedError, match="phrase playback not available yet"):
+    with pytest.raises(RuntimeError, match="not connected"):
         await session.control.play("emergency")
 
 
@@ -457,7 +458,7 @@ async def test_hangup_drains_shielded_brain_before_finish(tmp_path, monkeypatch)
     runner.run.side_effect = run
     monkeypatch.setattr(common, "WorkerRunner", Mock(return_value=runner))
     monkeypatch.setattr(common, "PipelineWorker", Mock(return_value=worker))
-    await common.run_pipeline(transport, session, Mock(), Mock(), greet=AsyncMock(), usage=Mock())
+    await common.run_pipeline(transport, session, Mock(), Mock(), usage=Mock())
     assert read_events(session)[-1]["kind"] == "brain_reply"
     session.finish()
     await asyncio.sleep(0)
@@ -470,3 +471,168 @@ async def test_hangup_drains_shielded_brain_before_finish(tmp_path, monkeypatch)
         "outcome",
         "call_ended",
     ]
+
+
+async def test_short_gemini_answer_without_vad_does_not_reuse_speech(tmp_path):
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    await send(8, VADUserStartedSpeakingFrame())
+    await send(16.9, VADUserStoppedSpeakingFrame())
+    await send(18, TranscriptionFrame("Me duele", "", ""), FrameDirection.UPSTREAM)
+    await send(18.1, ask_frame("a"))
+    await send(20, BotStartedSpeakingFrame())
+    await send(31, BotStoppedSpeakingFrame())
+    await send(33, ask_frame("b"))
+    await send(33.1, TranscriptionFrame("No.", "", ""), FrameDirection.UPSTREAM)
+    await obs.close()
+    finals = [e for e in read_events(s) if e["kind"] == "transcript"]
+    assert finals[0]["speech"] == [8, 16.9]
+    assert "speech" not in finals[1] and s.last_caller_text.text == "No."
+    assert read_events(s)[-1]["delay_secs"] == 0.1
+
+
+async def test_gemini_pause_within_sentence_restarts_missing_deadline(tmp_path):
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    await send(37.6, VADUserStartedSpeakingFrame())
+    await send(41.5, VADUserStoppedSpeakingFrame())
+    timer = obs.turn.timer
+    await send(43.2, VADUserStartedSpeakingFrame())
+    assert timer.cancelled()
+    await send(47.4, VADUserStoppedSpeakingFrame())
+    await send(48.1, VADUserStartedSpeakingFrame())
+    await send(50.1, VADUserStoppedSpeakingFrame())
+    await send(51.2, TranscriptionFrame("No, tampoco.", "", ""), FrameDirection.UPSTREAM)
+    await send(51.3, ask_frame())
+    await obs.close()
+    assert not any(e["kind"] == "transcript_missing" for e in read_events(s))
+    assert read_events(s)[1]["speech"] == [37.6, 50.1]
+
+
+async def test_latency_uses_call_clock_even_on_a_wall_clock_step(tmp_path):
+    from pipecat.observers.base_observer import FramePushed
+
+    now = 85.4
+    s = make_session(tmp_path)
+    s.elapsed = lambda: now
+    obs = common.latency_observer(s)
+
+    def event(frame, first=True):
+        return FramePushed(Mock(), Mock(), frame, FrameDirection.DOWNSTREAM, 0, first)
+
+    stop = VADUserStoppedSpeakingFrame(timestamp=66.6, stop_secs=0.2)
+    await obs.on_push_frame(event(stop))
+    now = 87
+    await obs.on_push_frame(event(stop, False))
+    now = 89.2
+    await obs.on_push_frame(event(BotStartedSpeakingFrame()))
+    await asyncio.sleep(0)
+    assert stop.timestamp == 66.6
+    assert [e["secs"] for e in read_events(s) if e["kind"] == "latency"] == [4]
+    assert read_events(s)[-1]["total_secs"] == 4
+
+
+async def test_local_turn_preserves_new_patient_context_once(tmp_path):
+    import json
+
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    brain = AsyncMock()
+    tool = common.ask_clinic_tool(s, brain)
+    s.control.transcripts = obs
+    await send(1, VADUserStartedSpeakingFrame())
+    await send(2, TranscriptionFrame("Soy nueva.", "", ""), FrameDirection.UPSTREAM)
+    await send(3, VADUserStoppedSpeakingFrame())
+    await send(4, BotStartedSpeakingFrame())
+    await send(5, BotStoppedSpeakingFrame())
+    await send(6, VADUserStartedSpeakingFrame())
+    await send(7, TranscriptionFrame("No.", "", ""), FrameDirection.UPSTREAM)
+    await send(8, VADUserStoppedSpeakingFrame())
+    await send(9, ask_frame())
+    params = SimpleNamespace(
+        arguments={"language": "es", "request": "No."}, result_callback=AsyncMock()
+    )
+    await tool.handler(params)
+    assert json.loads(brain.ask.call_args.args[0]) == {
+        "earlier_caller_details_never_consent": ["Soy nueva."],
+        "current_request": "No.",
+    }
+    assert obs.take_local_turns() == ([], "") and s.last_caller_text.text == "No."
+    await obs.close()
+
+
+async def test_current_words_take_priority_over_an_incomplete_summary(tmp_path):
+    import json
+
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    brain = AsyncMock()
+    tool = common.ask_clinic_tool(s, brain)
+    s.control.transcripts = obs
+    await send(1, VADUserStartedSpeakingFrame())
+    await send(2, TranscriptionFrame("Soy nueva. Laura Prado.", "", ""), FrameDirection.UPSTREAM)
+    await send(3, VADUserStoppedSpeakingFrame())
+    await send(4, ask_frame())
+    await tool.handler(
+        SimpleNamespace(
+            arguments={"language": "es", "request": "Laura Prado"}, result_callback=AsyncMock()
+        )
+    )
+    assert json.loads(brain.ask.call_args.args[0]) == {
+        "current_request": "Soy nueva. Laura Prado.",
+        "voice_summary": "Laura Prado",
+    }
+    await obs.close()
+
+
+async def test_a_pause_does_not_lose_the_first_half_of_a_reply(tmp_path):
+    import json
+
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    brain = AsyncMock()
+    tool = common.ask_clinic_tool(s, brain)
+    s.control.transcripts = obs
+    for t, text in [(1, "Soy Laura Prado."), (4, "Nací el tres de mayo.")]:
+        await send(t, VADUserStartedSpeakingFrame())
+        await send(t + 1, TranscriptionFrame(text, "", ""), FrameDirection.UPSTREAM)
+        await send(t + 2, VADUserStoppedSpeakingFrame())
+    await send(7, ask_frame())
+    await tool.handler(
+        SimpleNamespace(
+            arguments={"language": "es", "request": "Laura"}, result_callback=AsyncMock()
+        )
+    )
+    assert json.loads(brain.ask.call_args.args[0]) == {
+        "current_request": "Soy Laura Prado. Nací el tres de mayo.",
+        "voice_summary": "Laura",
+    }
+    await obs.close()
+
+
+async def test_an_answered_yes_split_by_a_noise_never_becomes_current_consent(tmp_path):
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    await send(1, VADUserStartedSpeakingFrame())
+    await send(1.3, TranscriptionFrame("Sí.", "", ""), FrameDirection.UPSTREAM)
+    await send(1.5, VADUserStoppedSpeakingFrame())
+    await send(2.5, VADUserStartedSpeakingFrame())
+    await send(2.7, VADUserStoppedSpeakingFrame())
+    await send(3, BotStartedSpeakingFrame())
+    await send(5, BotStoppedSpeakingFrame())
+    await send(6, VADUserStartedSpeakingFrame())
+    await send(7, TranscriptionFrame("¿Y la dirección?", "", ""), FrameDirection.UPSTREAM)
+    await send(8, VADUserStoppedSpeakingFrame())
+    await send(9, ask_frame())
+    assert obs.take_local_turns() == (["Sí."], "¿Y la dirección?")
+    await obs.close()
+
+
+async def test_a_settled_reply_without_vad_reaches_the_brain(tmp_path):
+    s = make_session(tmp_path, voice="gemini")
+    obs, send = observer(s)
+    await send(1, TranscriptionFrame("Nueva.", "", ""), FrameDirection.UPSTREAM)
+    await obs.emit_fragments(obs.turn)
+    await send(2, ask_frame())
+    assert obs.take_local_turns() == ([], "Nueva.")
+    await obs.close()

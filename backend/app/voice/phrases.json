@@ -30,5 +30,21 @@
   "idle_close": {
     "es": "Como no le oigo, voy a colgar. Vuelva a llamar cuando quiera. Hasta luego.",
     "en": "I can't hear you, so I'll hang up now. Please call again any time. Goodbye."
+  },
+  "hold_diary": {
+    "es": "Déjeme mirar la agenda.",
+    "en": "Let me check the diary."
+  },
+  "hold_check": {
+    "es": "Un segundo, que lo compruebo.",
+    "en": "Let me check that for you."
+  },
+  "hold_short": {
+    "es": "Un segundito.",
+    "en": "Just a moment."
+  },
+  "cap_warning": {
+    "es": "Nos queda medio minuto de llamada.",
+    "en": "We have about half a minute left."
   }
 }

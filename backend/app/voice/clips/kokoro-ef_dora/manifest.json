@@ -1,0 +1,104 @@
+{
+  "voice_set": "kokoro-ef_dora",
+  "generator": "kokoro",
+  "model": "kokoro-v1.0",
+  "voice": "ef_dora",
+  "clips": {
+    "greeting.es.wav": {
+      "text": "Hola, ha llamado a Clínica Dental Los Tilos. Soy un asistente de inteligencia artificial y esta llamada se graba. ¿En qué puedo ayudarle?",
+      "sha256": "f3f1a5af90fa54cb520c25113499f9431d7f723c723fce910fcae092c5c8824a"
+    },
+    "greeting.en.wav": {
+      "text": "Hello, you've reached Clínica Dental Los Tilos. I'm an AI assistant, and this call is recorded. How can I help you?",
+      "sha256": "19a7ba9e4a9f6073b9e0223ffa3a2fa5d8948484fb5fddea428422ca6d42ea70"
+    },
+    "emergency.es.wav": {
+      "text": "En caso de dificultad para respirar, hinchazón con fiebre, un golpe fuerte en la cara o la boca, o una hemorragia que no para, llame ahora al uno uno dos o vaya a urgencias.",
+      "sha256": "82da6e7630ea44103684f385507682c4fc70de089e2154997bf5a0a43fd60310"
+    },
+    "emergency.en.wav": {
+      "text": "If you have trouble breathing, swelling with fever, a hard blow to the face or mouth, or bleeding that won't stop, call one one two now or go to an emergency department.",
+      "sha256": "29cfd5e4452fdc6ebcaf9f2b0ba1ce4df54c86af11ad6ed26c7852fa3577077d"
+    },
+    "recover.es.wav": {
+      "text": "Perdone, un segundo.",
+      "sha256": "790b64dfac548efb589046f610fd15aceb99626147551bb145cc804bc5bb591f"
+    },
+    "recover.en.wav": {
+      "text": "Sorry, one moment.",
+      "sha256": "c2957817e4cd67c35336650d76929f29af38737f9ae8f2b721a07777dc7f1484"
+    },
+    "hold.es.wav": {
+      "text": "Un momento, lo estoy mirando.",
+      "sha256": "50b242272572bf80c7c10a49173c352c7c1e20156b62e0bad8252f42093cabdf"
+    },
+    "hold.en.wav": {
+      "text": "One moment, I'm checking.",
+      "sha256": "6aaf4d365536560051e1c42ee2028dca0c2414bbdbdf7782090d14cb9e245403"
+    },
+    "still_there.es.wav": {
+      "text": "¿Sigue ahí?",
+      "sha256": "47a02bc10b59774c17654ac1f66344a4d46cc9706f8368168b7d06731b8f5eb2"
+    },
+    "still_there.en.wav": {
+      "text": "Are you still there?",
+      "sha256": "fe330ff5409df0ea0619a92d90b7425a3ae5f38a4ab2b0e5a5a6804e5b9b2a34"
+    },
+    "technical_close.es.wav": {
+      "text": "Lo siento, tenemos un problema técnico. Puede llamar a la clínica al más cuatro cuatro, dos cero siete, nueve cuatro seis, cero cero cero cero. En caso de urgencia, llame al uno uno dos. Hasta luego.",
+      "sha256": "d600274f9764f6b7930221a5a3cc31c7b06ea4c3414a28b1bb67910441f67f54"
+    },
+    "technical_close.en.wav": {
+      "text": "I'm sorry, we're having a technical problem. You can call the clinic on plus four four, two zero seven, nine four six, zero zero zero zero. If it's urgent, call one one two. Goodbye.",
+      "sha256": "e67674196aa7a992728e11c3be24814327aadc6f913faa3cd2c81bbe46ae6648"
+    },
+    "cap_close.es.wav": {
+      "text": "Tenemos que terminar la llamada. Si necesita algo más, vuelva a llamar. Gracias, hasta luego.",
+      "sha256": "133d9a9f7c3659c2d8cda3c450cb6dae99fdbc5bc10b81c435eb291772549413"
+    },
+    "cap_close.en.wav": {
+      "text": "We need to end the call now. If you need anything else, please call again. Thank you, goodbye.",
+      "sha256": "516a47fe1db29933b27365893028af97cd563456768bb9f0aece1a5d094722cf"
+    },
+    "idle_close.es.wav": {
+      "text": "Como no le oigo, voy a colgar. Vuelva a llamar cuando quiera. Hasta luego.",
+      "sha256": "f32b7ec78efc8aad6aac027773d357eb65b7a4098c710b81252fde67c487dbd1"
+    },
+    "idle_close.en.wav": {
+      "text": "I can't hear you, so I'll hang up now. Please call again any time. Goodbye.",
+      "sha256": "bf3e9b1960dcb7084d3bf90223f11210d0dcd143bef9e005b700881ef6705368"
+    },
+    "hold_diary.es.wav": {
+      "text": "Déjeme mirar la agenda.",
+      "sha256": "d5c2e5b8ffd4f6190db63c9667462569e01cf88fe0ef497d182be6fb4b4ead82"
+    },
+    "hold_diary.en.wav": {
+      "text": "Let me check the diary.",
+      "sha256": "628c1b5ea1665c93bd82eecd36e1d57f8093eceee1a738cdc2d4313769b4ef86"
+    },
+    "hold_check.es.wav": {
+      "text": "Un segundo, que lo compruebo.",
+      "sha256": "4249c65a77553d2fb0f656d1af0d449e99be47f9506805acc44aeb77729b838c"
+    },
+    "hold_check.en.wav": {
+      "text": "Let me check that for you.",
+      "sha256": "fa7b65c3201fff3dd609a49cdab8df703f139a99456f214d98444f153ee2496a"
+    },
+    "hold_short.es.wav": {
+      "text": "Un segundito.",
+      "sha256": "198f4316ce9628972d4c06e83a338a6e37fca628d8e41b5b686ae4f39691f470"
+    },
+    "hold_short.en.wav": {
+      "text": "Just a moment.",
+      "sha256": "720645069478e8639f1a8373c687370fa8cb9314eb4ca411bdbad5cbc3d297c9"
+    },
+    "cap_warning.es.wav": {
+      "text": "Nos queda medio minuto de llamada.",
+      "sha256": "229c27a40b1323d01fa77d2364442941b90c5d7ac22a68824f6f0e08f557fb3a"
+    },
+    "cap_warning.en.wav": {
+      "text": "We have about half a minute left.",
+      "sha256": "6a8ba81fa8355444158cff1f9ba8ac591ba42406575ab2ee72433c8cf4a40b9d"
+    }
+  }
+}
