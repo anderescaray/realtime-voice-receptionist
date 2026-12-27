@@ -763,6 +763,11 @@
           "at": "2026-12-12T22:54:26Z",
           "by": "claude-code",
           "text": "The public call server now refuses unwanted calls before any money is spent. Draft PR #25.\n- What works: Turnstile before every call (fails closed if not configured); at most 5 calls per visitor per day (IPv6 grouped by /64; the proxy header is trusted only from the local proxy); a 5-minute cap the server enforces for every voice layer; `make reset-demo` puts the seeded diary back each night (call-created data is left to the 7-day purge).\n- How it was verified: offline only, with Cloudflare faked. make verify passes (1280 tests); frontend 38 tests and build pass. Independent review: 3 rounds, approved.\n- For you, tomorrow or before launch:\n  1. Create the Turnstile widget and keys, make one real call, and confirm that a reused token is refused.\n  2. Local dev and voice_bench now need TURNSTILE_DISABLED=1 and CALLS_PER_VISITOR_PER_DAY=0 in .env.\n  3. Set the provider spending limits with the checklist in the PR.\n- Decision for you: add a cap on concurrent calls and on call attempts per minute? (proposed in a note, not built)\n- Known gap: the 04:00 timer is set up by OP-02. The re-anchoring of the diary as real dates move past it isn't covered here (see the report)."
+        },
+        {
+          "at": "2026-12-27T17:57:42Z",
+          "by": "codex",
+          "text": "Recommendation: send back, do not accept yet. The human asked for a fresh review of PR #25 (1ad9927). Reviewer: gemini-4-neon-xhigh, read-only. It ran out of time while listing minor points, so it gave no final verdict line; it had already listed 4 blocking points. Claude checked them by reading the code. Nothing was run and nothing is fixed yet.\n\nThe PR is not merged and now conflicts with main (Makefile, config.py, server.py).\n\nTo fix:\n1. **The closing line would be cut.** VO-10 added its own polite close at 5 minutes, which can take up to about 47 s. OP-01 cuts the call 3 s after the limit, and the closing recording alone lasts 5 s. The server cap must be a later safety net.\n2. **No limit on calls at the same time.** One visitor can open their 5 daily calls at once, and many visitors can call together. This is the cap proposed on 2026-12-12, still waiting for the human's answer.\n3. **Late writes after the call is closed.** If the voice takes more than 2 s to stop, the server closes the record anyway, and nothing blocks a later log line or save. Unlikely, but it would leave a wrong record.\n4. **Failed calls.** If the voice fails at the start, the server does not hang up the browser (main has this problem too). If hanging up at the cap takes over 2 s, the call is recorded as a technical failure.\n\nMinor: a restart clears the daily counts; the proxy check misses 127.0.0.1 written as an IPv6 address, which would put all visitors in one quota.\n\nStill to test for real: Turnstile with real keys, only faked so far."
         }
       ]
     },
@@ -1086,7 +1091,7 @@
     {
       "id": "VO-10",
       "title": "Natural conversation flow: faster and less repetitive",
-      "state": "doing",
+      "state": "done",
       "group": "VO",
       "deps": ["VO-02"],
       "at": "2026-12-23T13:15:42Z",
@@ -1217,28 +1222,100 @@
           "at": "2026-12-25T22:48:37Z",
           "by": "claude-reviewer",
           "text": "Independent review of the Codex implementation (Claude Opus 5.6), PR #27 at 8a8ebf6. Found and fixed, each with a regression test that failed before:\n- Safety: if the caller spoke over a \"one moment\" line, the booking was still staged but its read-back was never heard, and the next \"vale\" could save it. A yes now only saves a change whose read-back the caller heard.\n- A pause in the middle of a reply dropped its first half before it reached the clinic brain.\n- \"Yes, and where are you?\" got the receipt but no answer.\n- A valid second alternative, or \"from Monday the 28th, the first is Wednesday...\", could be replaced by another offer.\n- The call cap could hang forever on a lost audio event.\n- \"Hola, buenas tardes\" over the greeting triggered a second hello.\nFixes are written by Claude, so Gemini Neon reviews them. Round 1 (gemini-4-neon-xhigh): changes requested, 5 blocking gaps in the fixes, all addressed. Round 2 is running. Offline: 1398 Python + 16 Node pass. No new spend: USD 4.934948 of 6."
+        },
+        {
+          "at": "2026-12-25T22:59:02Z",
+          "by": "codex",
+          "text": "Live Gemini cancellation on the reviewed code: $0.04626 (cap $0.18), cumulative $4.981208 of 6. Checks passed, 54.7 s, 4 turns, 1 hold, longest silence 2.05 s, heard p50 1469 / p90 1972 ms (n = 4 answered, overlap 0%, 0 unanswered). One yes was enough to save after a read-back that followed a hold line. Review round 2 (gemini-4-neon-high) found 4 more gaps in how the code knew a read-back was heard; replaced by a marker in the audio queue. Round 3 running, then the full 30-scenario text run."
+        },
+        {
+          "at": "2026-12-25T23:16:59Z",
+          "by": "codex",
+          "text": "Live text runs after the review: 26/30 ($0.427020), focused check of two fixes ($0.023337), 29/30 ($0.429822), then the last failing scenario alone 1/1 ($0.014909). Cumulative $5.876296 of 6. The last failure was real: a caller who said the number without 'más' could not leave a message. Fixed. Offline: 1409 Python + 16 Node pass. Not merged: no single 30/30 run on the final revision, and the last small changes still need the Gemini review (its quota ran out)."
+        },
+        {
+          "at": "2026-12-25T23:16:59Z",
+          "by": "codex",
+          "text": "Question: May I raise the total cap from USD 6 to USD 6.50 for one more full 30-scenario text run on the final revision (about USD 0.43, capped at 0.60)? USD 5.876296 used. The last run was 29/30 and its only failure is fixed and passes alone. Or do you accept that evidence and prefer that I merge without another run?"
+        },
+        {
+          "at": "2026-12-27T17:07:44Z",
+          "by": "codex",
+          "text": "The human approved raising the total cap from USD 6 to USD 6.50 for one more full 30-scenario text run (capped at 0.60). USD 5.876296 used. The last Gemini review runs first, so the suite measures the final code."
+        },
+        {
+          "at": "2026-12-27T17:15:31Z",
+          "by": "codex",
+          "text": "Final full text run on 8a079c3: 29/30, $0.427452, cumulative $6.303748 of 6.50. All deterministic checks (database, confirmation, offered slots, escalation...) pass in 30/30. The one failure is a judge item: the agent offered 9:00 before the caller said she could only do afternoons, then booked her at 14:00. The last Gemini reviews approved the code; its one minor point is fixed. Offline 1410 Python + 16 Node and GitHub Actions pass."
+        },
+        {
+          "at": "2026-12-27T17:15:31Z",
+          "by": "codex",
+          "text": "Question: The final run is 29/30, not the fully green run you asked for. The one failure is a morning slot offered before the caller said she needed an afternoon; nothing wrong was saved. May I merge PR #27 into main with that known limitation?"
+        },
+        {
+          "at": "2026-12-27T17:19:59Z",
+          "by": "codex",
+          "text": "The human approved merging PR #27 with the known 29/30 limitation. Merged as c5084e3."
+        },
+        {
+          "at": "2026-12-27T17:19:59Z",
+          "by": "codex",
+          "text": "Calls now flow more naturally and are safer to confirm. Merged in PR #27 as c5084e3.\n\n**For a caller**\n- One clear recorded greeting, fewer repeated questions, and a short \"one moment\" while the clinic work runs.\n- A yes saves a change only if its read-back started to play. A correction needs a new yes.\n- Pausing mid-sentence no longer loses the first half. A question next to the yes gets an answer.\n- The call warns before its time limit and always closes.\n- A phone number said without \"más\" is accepted.\n\n**Before and after** (one scripted Gemini booking each)\n- main: 230.8 s, 12 turns, p50 3896 / p90 6023 ms (n = 12 answered, overlap 0%, 0 unanswered)\n- VO-10: 152.7 s, 11 turns, p50 1787 / p90 2226 ms (n = 11 answered, overlap 0%, 0 unanswered). Measured before the final review fixes and not repeated.\n\n**Checks**\n- GitHub Actions passes on main. Locally, 1410 Python and 16 Node tests pass on main with VOICE=cascade, the voice CI uses.\n- With VOICE=gemini in .env, `make verify` fails one test, `test_missing`. It failed the same way before VO-10. The test assumes the cascade voice; calls are not affected. Pinning the voice in the test fixes it (not done yet).\n- Final live text run: 29/30. All deterministic checks pass in 30/30. No run reached 30/30.\n- A live cancellation after most of the voice fixes passed: p50 1469 / p90 1972 ms (n = 4 answered, overlap 0%, 0 unanswered).\n- Claude reviewed the original work. Gemini approved the fixes, except the last small one (never mention one patient's visits to another), which has a test.\n- Live runs cost USD 6.303748 of the approved 6.50 (estimate).\n\n**Limits**\n- The agent can offer a time before asking for morning or afternoon. Forcing it in code would be a separate task.\n- The local Kokoro clips sound different from the live voice. Matching clips wait for D18.\n- Nobody has judged by ear how natural it sounds yet.\n\n**Please try, with headphones**\n- \"Hola, quería pedir una revisión para la semana que viene, por la tarde.\"\n- After the read-back: \"No, espere, mejor otro día.\" Then check it asks again before saving.\n- \"Sí, ¿y dónde están?\"\n- \"Quiero cambiar mi cita\", with a pause mid-sentence."
+        },
+        {
+          "at": "2026-12-27T17:28:42Z",
+          "by": "codex",
+          "text": "The human tried it in the browser and says it works well. Their one request: the 'one moment' line sounds like a different voice from the rest of the call. That is the known mismatch between the local Kokoro clips and the live Gemini voice; it needs clips in the Gemini voice (D18). Their call: p50 1870 / p90 2560 ms (n = 7 answered, overlap 22%, 0 unanswered). The test_missing failure is fixed and merged in PR #32; the full offline checks now pass with VOICE=gemini too."
+        },
+        {
+          "at": "2026-12-27T17:32:08Z",
+          "by": "codex",
+          "text": "The human also finds the repeated 'un segundito' tiresome. Not urgent: proposed as a separate task together with the single voice."
         }
       ]
     },
     {
       "id": "VO-11",
       "title": "B2: cascade with ElevenLabs speech and clips",
-      "state": "proposed",
+      "state": "todo",
       "group": "VO",
       "deps": ["VO-10"],
       "at": "2026-12-25T22:51:40Z",
       "by": "main",
-      "desc": "CASCADE_TTS=elevenlabs makes the cascade speak through ElevenLabs (Flash v2.5, Castilian voice set by ELEVENLABS_VOICE_ID). The fixed clips come from the same voice: `make clips VOICE_SET=elevenlabs-<voice id lower case> PAID=1`; without PAID it only estimates.\n\nCode done on feat/vo-11-elevenlabs-tts. It was written by Claude, so it needs an independent Neon review before merge.\n\nRemaining:\n- Generate the clip set (needs the human's approval, a few thousand credits)\n- Pick the voice with the human: Marta, Gloria or Rocío\n- One browser call by the human\n- The bench (30 calls, --max-usd), with figures in the contracts.md §13 format"
+      "desc": "CASCADE_TTS=elevenlabs makes the cascade speak through ElevenLabs (Flash v2.5, Castilian voice set by ELEVENLABS_VOICE_ID). The fixed clips come from the same voice: `make clips VOICE_SET=elevenlabs-<voice id lower case> PAID=1`; without PAID it only estimates.\n\nCode done on feat/vo-11-elevenlabs-tts. It was written by Claude, so it needs an independent Neon review before merge.\n\nRemaining:\n- Generate the clip set (needs the human's approval, a few thousand credits)\n- Pick the voice with the human: Marta, Gloria or Rocío\n- One browser call by the human\n- The bench (30 calls, --max-usd), with figures in the contracts.md §13 format",
+      "notes": [
+        {
+          "at": "2026-12-25T23:10:03Z",
+          "by": "gpt-6.3-astra-reviewer",
+          "text": "VERDICT: CHANGES REQUESTED. Independent review of PR #30 at 8aa1ba5, round 1 (gpt-6.3-astra through Codex, read-only on a clean copy plus the diff). The human chose Codex because Neon was out of quota. 5 blocking, 9 minor.\nBlocking:\n1. `make clips` with PAID=0 or PAID=false still spends credits: any non-empty value counts as yes.\n2. The ElevenLabs clip generator has no spending check of its own; only the script checks --paid (contracts.md §6.1).\n3. A malformed API key (for example with a line break) is printed in the error message.\n4. If a paid regeneration fails halfway, the previous good clip set is left unusable, and a retry pays again.\n5. With no ElevenLabs key, the server starts and reports healthy, then the first call fails.\nMinor:\n- Clip sets do not notice a voice ID that differs only in upper/lower case.\n- ElevenLabs quota or connection errors are not shown to reach the polite closing message (shared work, VO-03).\n- The cost report mixes B and B2 calls, shows the wrong price date and hides incomplete totals.\n- The bench's --max-usd estimate leaves out ElevenLabs speech.\n- Tests: no bilingual streaming, barge-in or character count; the silence-trim test is weak; one older test depends on the local .env.\n- contracts.md still says the cascade has no tools."
+        },
+        {
+          "at": "2026-12-25T23:10:03Z",
+          "by": "main",
+          "text": "Checked against the code after the review: blocking 1, 3, 4 and 5 are real (1 and 3 reproduced offline with a dummy key, 4 and 5 by reading the code). Blocking 2 is true, but nothing calls the generator outside the script today, so I would treat it as minor. Fix 1 and 4 before generating the paid clips. Fix the cost report and the bench estimate before the 30-call bench, or B2 will be mixed with B and --max-usd can be exceeded. Nothing has been fixed yet."
+        }
+      ]
     },
     {
       "id": "VO-12",
       "title": "Voice bake-off",
-      "state": "proposed",
+      "state": "todo",
       "group": "VO",
       "deps": ["VO-11"],
       "at": "2026-12-25T22:51:40Z",
       "by": "main",
       "desc": "Compare four voice options with the same bench, the same text evals and the human's browser calls (same script, headphones):\n- (a) Current Gemini Live, with ask_clinic to the Claude brain\n- (b) Gemini Live calling the clinic tools directly, without the brain hop (the rules stay enforced in code by the tools)\n- (c) Grok Voice 3.0 (xAI, wire-compatible with the OpenAI Realtime API, $0.08/min)\n- (d) The B2 cascade with ElevenLabs\n\nReport for each: latency with full calls including the brain (contracts.md §13 format), rule adherence from the evals, voice quality from the human's calls, and cost per minute.\n\nEnds with a contracts.md §14 decision on the main voice, made only after the human has seen the numbers."
+    },
+    {
+      "id": "VO-13",
+      "title": "Sound more natural: one voice for the whole call and fewer 'one moment' lines",
+      "state": "proposed",
+      "group": "VO",
+      "deps": ["VO-10"],
+      "at": "2026-12-27T17:32:08Z",
+      "by": "codex",
+      "desc": "Not urgent. From the human's own test call after VO-10: the call works well, but two things sound odd.\n\n- **Two voices.** The recorded lines (\"un segundito\", the greeting, the closings) use the free local Kokoro voice, while Gemini speaks the rest. Record them in the Gemini voice, so the whole call sounds like one person. This needs a new clip generator and a small paid run. The human approves the cost first (D18).\n- **\"Un segundito\" too often.** Say it less, and vary it. Look at when a short silence is better than a progress line, without leaving the caller in a long silence.\n- **Morning or afternoon.** Always ask before offering a time when the caller has not said. Today the agent sometimes skips it.\n\nDone when the human listens to a full Spanish call and hears one voice, with progress lines that no longer feel repetitive, and the full text eval has been run again."
     }
   ]
 }
