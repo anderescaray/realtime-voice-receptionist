@@ -1,3 +1,4 @@
+import json
 from contextlib import closing
 from datetime import date
 
@@ -59,6 +60,13 @@ def test_restore(tmp_path, conflict):
         assert reset(path) == (2, ["overlap"])
         after = snapshot(db)
         overlap = after["appointments"].pop()
+        change = dict(db.execute("SELECT * FROM changes WHERE change_id=2").fetchone())
+        after["changes"].pop()
+        assert (change["call_id"], change["action"]) == ("c", "demo_reset")
+        details = json.loads(change["details"])
+        rows = [details[key]["appointment"] for key in ("before", "after")]
+        assert [r["appointment_id"] for r in rows] == ["overlap"] * 2
+        assert [r["status"] for r in rows] == ["booked", "cancelled"]
         assert overlap[0] == "overlap" and overlap[6] == "cancelled" and overlap[-1] == "c"
         assert after == before
         restored = snapshot(db)

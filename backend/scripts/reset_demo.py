@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import closing
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from app import config
@@ -21,7 +21,7 @@ def reset(path: Path) -> tuple[int, list[str]]:
     if not path.is_file():
         raise ValueError("Database missing, no seed_anchor")
     with closing(open_db(path)) as conn:
-        return reset_diary(conn, regenerate)
+        return reset_diary(conn, regenerate, now=datetime.now(UTC))
 
 
 def main():

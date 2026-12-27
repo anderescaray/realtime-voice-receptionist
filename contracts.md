@@ -436,7 +436,7 @@ Separate from the response guard. When the agent's audio has ended and no non-ec
 | `IDLE_PROMPT_MAX` | 2 | `still_there` prompts in a row before `idle_close` |
 | `HANGUP_GRACE_SECS` | 3 | Goodbye → hang up |
 | `MAX_CALL_SECS` | 300 | Call cap (built) |
-| `CALLS_PER_VISITOR_PER_DAY` | 5 | Calls one visitor can start per Madrid day (OP-01) |
+| `CALLS_PER_VISITOR_PER_DAY` | 5 | Calls one visitor can start per Madrid day (OP-01). Counts are in memory and restart with the server |
 | `CALL_ATTEMPTS_PER_MINUTE` | 10 | Call attempts from one visitor in the last 60 s, refused ones included; checked before Turnstile (OP-01) |
 | `MAX_CONCURRENT_CALLS` | 5 | Calls open at once on the server (OP-01) |
 | `CONCURRENT_CALLS_PER_VISITOR` | 2 | Calls open at once from one visitor (OP-01) |
@@ -607,6 +607,8 @@ CREATE TABLE review_links (token_sha256 TEXT PRIMARY KEY, call_id TEXT NOT NULL 
 **No overlapping appointments, enforced by the database.** SQLite has no exclusion constraint, so two triggers, `BEFORE INSERT` and `BEFORE UPDATE OF start_utc, end_utc, practitioner_id, status ON appointments`, `RAISE(ABORT, 'overlap')` when the new or changed row is `booked` and another `booked` row for the same practitioner, or the same patient, has `start_utc < NEW.end_utc AND end_utc > NEW.start_utc`. `BEGIN IMMEDIATE` serialises writers, so the trigger's check and the write cannot interleave. The store turns `overlap` into `slot_taken` or `patient_overlap`. EN-03 tests two concurrent bookings of one slot: exactly one succeeds.
 
 **Operation keys.** Each staged change gets `operation_key = "<call_id>:<n>"`, where `n` counts the changes staged in the call (1, 2, ...). The key and the write go in one transaction. A second save with a key already in `changes` writes nothing and returns the first result. A move is one `UPDATE` of the appointment; a cancel sets `status = 'cancelled'`. Neither deletes rows.
+
+**Nightly demo reset** (`make reset-demo`, OP-01). The demo returns to its seeded diary: every seeded appointment is restored, and a call-created appointment that overlaps a restored one is cancelled, because the seeded one wins. Other call-created data stays until the purge (§11). Each appointment cancelled this way gets a `changes` row with action `demo_reset`, the `call_id` of the call that created it, and `before` and `after` as in a cancel. Its key is `<call_id>:demo_reset:<appointment_id>:<time>`. The call's log and outcome do not change.
 
 **Registration plus booking.** When `book` extends a staged registration (§5.3), the pending change becomes `register_book`: one pending change and one `operation_key`. The log is append-only, so the session appends a second `staged` event with `change: register_book` and the same `operation_key` (its `details` hold both the patient and the booking); the earlier `staged` `register` line stays, and readers take the latest `staged` event per key. Saving writes two `changes` rows in one transaction: `action = 'register'` with key `<call_id>:<n>/register`, and `action = 'book'` with key `<call_id>:<n>`. The idempotency check looks up `<call_id>:<n>`; a registration-only change uses `<call_id>:<n>` for its single `register` row. `saved` and `discarded` carry `change: register_book` and the key `<call_id>:<n>`; `saved.change_ids` and `outcome.changes[]` list both rows' ids, register first, and a retry with `already_saved: true` returns the same pair.
 

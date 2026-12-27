@@ -1101,8 +1101,15 @@ def purge_call(conn: sqlite3.Connection, call_id: str, *, now: datetime) -> dict
 def reset_diary(
     conn: sqlite3.Connection,
     regenerate: Callable[[date, int], dict[str, dict[str, Any]]],
+    *,
+    now: datetime,
 ) -> tuple[int, list[str]]:
-    """Restore changed seed rows, preserving call records and overlap triggers."""
+    """Restore changed seed rows, preserving call records and overlap triggers.
+
+    A seeded appointment wins over a call-created one that overlaps it. The latter is
+    cancelled and recorded in `changes` as `demo_reset`, under the call that created it.
+    """
+    _require_aware(now, "now")
     cancelled = []
     fields = (
         "start_utc",
@@ -1150,10 +1157,25 @@ def reset_diary(
                        WHERE created_by_call IS NOT NULL AND status='booked'
                          AND (practitioner_id=:practitioner_id OR patient_id=:patient_id)
                          AND start_utc < :end_utc AND end_utc > :start_utc
-                       RETURNING appointment_id""",
+                       RETURNING *""",
                     seed,
-                )
-                cancelled.extend(row[0] for row in overlaps)
+                ).fetchall()
+                for row in overlaps:
+                    after = _appointment_dict_from_row(row)
+                    _insert_change(
+                        conn,
+                        operation_key=(
+                            f"{row['created_by_call']}:demo_reset:"
+                            f"{row['appointment_id']}:{utc_text(now)}"
+                        ),
+                        call_id=str(row["created_by_call"]),
+                        action="demo_reset",
+                        details=_move_cancel_details(
+                            before={**after, "status": "booked"}, after=after
+                        ),
+                        saved_utc=now,
+                    )
+                    cancelled.append(after["appointment_id"])
             if seed["appointment_id"] in original:
                 conn.execute(
                     """INSERT INTO appointments

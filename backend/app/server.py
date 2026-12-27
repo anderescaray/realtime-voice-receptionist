@@ -12,6 +12,7 @@ Routes:
 
 import asyncio
 import time
+from collections.abc import Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -82,13 +83,31 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 webrtc = SmallWebRTCRequestHandler()
 
 
+async def close_error(closing: Coroutine) -> BaseException | None:
+    """Give a close its time and return what went wrong, if anything."""
+    # Never cancel it: aiortc could then never finish closing that connection.
+    task = asyncio.create_task(closing)
+    TASKS.add(task)
+    task.add_done_callback(TASKS.discard)
+    await asyncio.wait({task}, timeout=CLEANUP_SECS)
+    return task.exception() if task.done() else TimeoutError(f"over {CLEANUP_SECS}s")
+
+
+async def close_connection(connection: SmallWebRTCConnection) -> None:
+    # disconnect() first sends a goodbye message. If that fails, it closes nothing.
+    if error := await close_error(connection.disconnect()):
+        logger.warning("Disconnecting failed, closing the peer directly: {!r}", error)
+        if error := await close_error(connection.pc.close()):
+            logger.error("The peer connection may still be open: {!r}", error)
+
+
 async def disconnect(connection: SmallWebRTCConnection) -> None:
     # A browser that has not connected yet would not notice the close, and would
     # go on showing that it is connecting.
     deadline = time.monotonic() + CONNECT_SECS
     while connection.pc.connectionState in ("new", "connecting") and time.monotonic() < deadline:
         await asyncio.sleep(0.05)
-    await connection.disconnect()
+    await close_connection(connection)
 
 
 async def hang_up(connection: SmallWebRTCConnection, session: CallSession) -> None:
@@ -96,7 +115,7 @@ async def hang_up(connection: SmallWebRTCConnection, session: CallSession) -> No
     if session.control:
         # The voice layer must not log this as the caller hanging up.
         session.control.ended = True
-    # Never cancel a close: aiortc would leave the browser connected for good.
+    # A slow close goes on in the background. The call does not wait for it.
     closing = asyncio.create_task(disconnect(connection))
     TASKS.add(closing)
     closing.add_done_callback(TASKS.discard)
@@ -107,7 +126,8 @@ async def hang_up(connection: SmallWebRTCConnection, session: CallSession) -> No
         logger.warning("Hanging up failed for {}: {!r}", session.call_id, error)
 
 
-async def run_call(connection: SmallWebRTCConnection, session: CallSession) -> None:
+async def run_call(connection: SmallWebRTCConnection, session: CallSession, pc_id: str) -> None:
+    """Run one call. `pc_id` is the id it was registered with: the connection's can change."""
     hung_up = False
     try:
         # The voice layer closes the call politely at the cap. This is the backstop.
@@ -149,8 +169,8 @@ async def run_call(connection: SmallWebRTCConnection, session: CallSession) -> N
             if not hung_up:
                 await hang_up(connection, session)
         finally:
-            ACTIVE.pop(connection.pc_id, None)
-            VISITORS.pop(connection.pc_id, None)
+            ACTIVE.pop(pc_id, None)
+            VISITORS.pop(pc_id, None)
             session.finish()
             logger.info(f"call {session.call_id} ended after {session.elapsed():.1f}s")
 
@@ -178,6 +198,9 @@ async def call_config():
 
 @app.post("/api/offer")
 async def offer(body: dict, request: Request):
+    # Pages never renegotiate, and a restart would give a running call a new id.
+    if "pc_id" in body or "restart_pc" in body:
+        raise HTTPException(400, "renegotiation_not_supported")
     ip = admission.visitor_ip(request)
     visitor = admission.quota_key(ip)
     attempts.attempt(visitor)  # before Cloudflare is asked anything
@@ -206,13 +229,14 @@ async def offer(body: dict, request: Request):
                 now=now, language=language, voice=config.VOICE, channel="browser"
             )
         except Exception:
-            await connection.disconnect()
+            await close_connection(connection)
             raise
         limit.charge(visitor)
-        ACTIVE[connection.pc_id] = session
-        VISITORS[connection.pc_id] = visitor
-        logger.info(f"call {session.call_id} started (pc {connection.pc_id})")
-        task = asyncio.create_task(run_call(connection, session))
+        pc_id = connection.pc_id
+        ACTIVE[pc_id] = session
+        VISITORS[pc_id] = visitor
+        logger.info(f"call {session.call_id} started (pc {pc_id})")
+        task = asyncio.create_task(run_call(connection, session, pc_id))
         TASKS.add(task)
         task.add_done_callback(TASKS.discard)
 

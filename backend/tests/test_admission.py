@@ -83,6 +83,17 @@ async def test_admit_and_limit(verifier):
     verifier.assert_awaited_with("another", "192.0.2.3")
 
 
+@pytest.mark.parametrize("extra", [{"pc_id": "peer"}, {"restart_pc": True}, {"pc_id": None}])
+async def test_renegotiation_is_refused_before_anything_else(verifier, extra):
+    transport = httpx.ASGITransport(app=server.app, client=("192.0.2.1", 123))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        body = {"sdp": "fake", "type": "offer", **extra}
+        assert (await client.post("/api/offer", json=body)).status_code == 400
+    assert not server.attempts.recent
+    verifier.assert_not_called()
+    server.webrtc.handle_web_request.assert_not_called()
+
+
 async def test_local(verifier, monkeypatch):
     monkeypatch.setattr(config, "TURNSTILE_DISABLED", True)
     monkeypatch.setattr(config, "TURNSTILE_SECRET_KEY", "")
