@@ -550,7 +550,8 @@ async def test_confirming_after_a_discard_in_one_request_is_harmless(tmp_path):
     s.finish()
 
 
-async def test_move_overview_survives_a_turn_between_identity_and_search(tmp_path):
+@pytest.mark.parametrize("switched", [False, True])
+async def test_move_overview_survives_a_turn_but_not_another_patient(tmp_path, switched):
     from app.spoken import MADRID, spoken_date
 
     s = make_session(tmp_path, db_path=build_seeded_db(tmp_path))
@@ -584,5 +585,8 @@ async def test_move_overview_survives_a_turn_between_identity_and_search(tmp_pat
     fake.reply.side_effect = reply
     brain = Brain(s, llm=fake)
     await brain.ask("Quiero cambiar una cita", "es")
+    if switched:
+        s.identified = "p_new1"
     say = (await brain.ask("La semana siguiente", "es"))["say"]
-    assert spoken_date(other, "es").split(" ", 1)[1] in say
+    assert ("cita" in say) == (not switched)
+    assert switched or spoken_date(other, "es").split(" ", 1)[1] in say

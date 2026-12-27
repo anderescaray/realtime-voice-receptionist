@@ -86,6 +86,7 @@ class Brain:
         self._system = None
         self._readback: Readback | None = None
         self._visits = []
+        self._visits_of = None
         self._listed_visits = False
         # The staged change whose read-back reached the caller, and the request that
         # carried the last reply. The voice adds a request to `undelivered` when the
@@ -190,15 +191,14 @@ class Brain:
                 if not say:
                     raise ValueError("empty brain reply")
                 if offer_slots and not phrase and not self.session.emergency_referred:
-                    existing = tuple(
-                        datetime.fromisoformat(v["start"]["iso"]) for v in self._visits
-                    )
+                    # The caller can go on to book for someone else.
+                    same = self._visits_of == self.session.identified
+                    visits = self._visits if same else []
+                    existing = tuple(datetime.fromisoformat(v["start"]["iso"]) for v in visits)
                     checked = checked_offer(say, offer_slots, self.session.language, existing)
                     # The caller often gives the new week a turn after identifying.
-                    if self._visits and not self._listed_visits:
-                        checked = move_dates(
-                            checked, self._visits, offer_slots, self.session.language
-                        )
+                    if visits and not self._listed_visits:
+                        checked = move_dates(checked, visits, offer_slots, self.session.language)
                         self._listed_visits = True
                     if checked != say:
                         say = checked
@@ -296,6 +296,7 @@ class Brain:
                         name = call["name"]
                         if name == "list_appointments":
                             self._visits = result["appointments"]
+                            self._visits_of = self.session.identified
                         if name == "search_availability":
                             # Parallel searches can each supply one alternative.
                             offer_slots = [*result["slots"], *offer_slots]
