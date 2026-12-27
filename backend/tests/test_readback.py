@@ -366,3 +366,22 @@ def test_move_naming_only_the_old_time_on_the_new_day_is_wrong() -> None:
         new_start, ["La paso del martes a las diez al jueves a las once."], allowed
     )
     assert fine is None
+
+
+@pytest.mark.parametrize(
+    "dob",
+    [
+        "fecha de nacimiento veintinueve de agosto de dos mil cuatro",
+        "nacida el 29 de agosto de 2004",
+        "born on August 29th 2004",
+        "date of birth is the 29th of August",
+    ],
+)
+def test_birth_date_is_not_the_appointment(dob):
+    expected = datetime(2026, 12, 30, 17, tzinfo=MADRID)
+    correct = f"{dob}, el miércoles treinta de diciembre a las cinco de la tarde"
+    assert check_readback(expected, [correct]) is None
+    assert check_readback(expected, [dob]).kind == "missing"
+    assert check_readback(expected, [correct.replace("cinco", "cuatro")]).kind == "wrong"
+    assert check_readback(expected, [correct.replace("miércoles", "martes")]).kind == "wrong"
+    assert check_readback(expected, ["29 de agosto", correct]).kind == "wrong"

@@ -140,7 +140,8 @@ async def test_failed_judge_item_is_reported(tmp_path, capsys):
 
 
 def test_select_scenarios(monkeypatch):
-    async def fake_live(selected):
+    async def fake_live(selected, max_usd):
+        assert max_usd == 1.5
         return [s["id"] for s in selected]
 
     monkeypatch.setattr(run, "find_spec", lambda _: True)
@@ -225,6 +226,9 @@ async def test_tool_changes(sid, tmp_path):
     after = checks.snapshot(db)
     verdict = checks.database(s, log, before, after)
     assert verdict["pass"], verdict
+    if s["type"] == "message":
+        next(iter(after["messages"].values()))["phone"] = "+4479460010"
+        assert not checks.database(s, log, before, after)["pass"]
     if s["type"] in ("new_patient", "move"):
         assert checks.offered(log)["pass"]
         assert not checks.offered([e for e in log if e.get("name") != "search_availability"])[
@@ -276,3 +280,10 @@ def test_judge_evidence():
         None,
     ]
     assert timeline[-1] == log[-1]
+
+
+def test_judge_gets_the_fixed_clock_to_check_same_day_offers():
+    event = dict(kind="call_started", now="2026-11-18T08:30:00+01:00", language="en", monotonic=50)
+    assert run.judge_timeline([event]) == [
+        dict(kind="call_started", now=event["now"], language="en")
+    ]

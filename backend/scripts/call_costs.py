@@ -185,7 +185,7 @@ def report(path: Path) -> CallReport:
                 last_breakdown = None
         elif kind == "heard_unanswered":
             r.heard_turns.append(None)
-        elif kind == "usage" and e["service"] == "llm":
+        elif kind == "usage" and e["service"] in ("brain", "llm"):
             r.input_tokens += e["input_tokens"]
             r.output_tokens += e["output_tokens"]
             price = LLM_PER_MTOK.get(e["model"])

@@ -55,6 +55,10 @@ async def lifespan(app: FastAPI):
         logger.warning("Daily call limit disabled for local development")
     if config.TURNSTILE_DISABLED:
         logger.warning("Turnstile disabled for local development")
+    if config.VOICE != "none":
+        from app.voice import clips
+
+        clips.load(clips.active_set(config.VOICE))
     if config.VOICE == "cascade":
         from app.voice import cascade
 
