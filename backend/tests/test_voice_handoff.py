@@ -157,7 +157,7 @@ async def test_matcher_even_on_echo(tmp_path):
 
 
 async def test_missing(tmp_path):
-    session = make_session(tmp_path)
+    session = make_session(tmp_path, voice="cascade")
     obs, send = observer(session)
     await send(1, VADUserStartedSpeakingFrame())
     await send(1.9, VADUserStoppedSpeakingFrame())
