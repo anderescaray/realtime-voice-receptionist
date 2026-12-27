@@ -30,6 +30,7 @@ async def test_offer_language(monkeypatch, tmp_path, data, expected):
     monkeypatch.setattr(server.webrtc, "handle_web_request", accept)
     monkeypatch.setattr(server, "run_call", AsyncMock())
     monkeypatch.setattr(server, "ACTIVE", {})
+    monkeypatch.setattr(server, "VISITORS", {})
     monkeypatch.setattr(server, "limit", admission.DailyLimit())
     monkeypatch.setattr(config, "TURNSTILE_DISABLED", True)
     request = Mock(client=SimpleNamespace(host="192.0.2.1"))

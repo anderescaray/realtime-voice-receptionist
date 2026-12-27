@@ -1,6 +1,6 @@
 """Single-process admission checks for browser calls."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from ipaddress import IPv6Network, ip_address
 
@@ -62,6 +62,18 @@ def clinic_now() -> datetime:
 
 def unlimited() -> bool:
     return config.CALLS_PER_VISITOR_PER_DAY == 0 and config.TURNSTILE_DISABLED
+
+
+def check_concurrent(visitor: str, active: Iterable[str]) -> None:
+    """Refuse a call while too many are open. `active` has the visitor of each one."""
+    if unlimited():
+        return
+    visitors = list(active)
+    if (
+        len(visitors) >= config.MAX_CONCURRENT_CALLS
+        or visitors.count(visitor) >= config.CONCURRENT_CALLS_PER_VISITOR
+    ):
+        raise HTTPException(429, "too_many_calls")
 
 
 class DailyLimit:

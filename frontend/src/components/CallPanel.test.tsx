@@ -26,7 +26,12 @@ afterEach(() => {
 });
 
 describe("CallPanel", () => {
-  it.each(["en", "es"] as const)("shows the daily limit in %s", async (lang) => {
+  it.each([
+    ["daily_limit", "en", /try again tomorrow/],
+    ["daily_limit", "es", /Vuelve mañana/],
+    ["too_many_calls", "en", /in a few minutes/],
+    ["too_many_calls", "es", /en unos minutos/],
+  ] as const)("shows the %s refusal in %s", async (detail, lang, message) => {
     const user = userEvent.setup();
     vi.stubGlobal("RTCPeerConnection", class {
       iceGatheringState = "complete";
@@ -39,13 +44,13 @@ describe("CallPanel", () => {
       close = vi.fn();
     });
     const offer = vi.fn(async (_url: string, _init: RequestInit) =>
-      Response.json({ detail: "daily_limit" }, { status: 429 }));
+      Response.json({ detail }, { status: 429 }));
     vi.stubGlobal("fetch", offer);
     render(<CallPanel lang={lang} />);
     await user.click(screen.getByTestId("call-understand"));
     await user.click(screen.getByTestId("call-main-button"));
     await waitFor(() => expect(screen.getByTestId("call-status"))
-      .toHaveTextContent(lang === "es" ? /Vuelve mañana/ : /try again tomorrow/));
+      .toHaveTextContent(message));
     expect(JSON.parse(String(offer.mock.calls[0][1].body)).request_data)
       .toEqual({ language: lang, turnstile_token: "offline-token" });
     vi.unstubAllGlobals();

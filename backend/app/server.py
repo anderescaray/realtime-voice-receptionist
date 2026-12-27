@@ -11,6 +11,7 @@ Routes:
 """
 
 import asyncio
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -31,16 +32,18 @@ from pydantic import BaseModel
 
 from app import admission, config, steady_clock, voice
 from app.session import CallSession
+from app.voice.control import longest_close
 
 STATIC = Path(__file__).parent / "static"
 
 # Audio pacing and turn timing must not follow a wall clock that steps.
 steady_clock.install()
 
-CAP_GRACE = 3.0
 CLEANUP_SECS = 2.0
+CONNECT_SECS = 10.0  # for a browser that has the answer to finish connecting
 limit = admission.DailyLimit()
 ACTIVE: dict[str, CallSession] = {}  # by WebRTC peer-connection id
+VISITORS: dict[str, str] = {}  # quota key of each active call, by the same id
 TASKS: set[asyncio.Task] = set()
 
 
@@ -53,6 +56,8 @@ async def lifespan(app: FastAPI):
         if not config.TURNSTILE_DISABLED:
             raise RuntimeError("CALLS_PER_VISITOR_PER_DAY=0 requires TURNSTILE_DISABLED=1")
         logger.warning("Daily call limit disabled for local development")
+    if min(config.MAX_CONCURRENT_CALLS, config.CONCURRENT_CALLS_PER_VISITOR) < 1:
+        raise RuntimeError("Concurrent call limits must be at least 1")
     if config.TURNSTILE_DISABLED:
         logger.warning("Turnstile disabled for local development")
     if config.VOICE != "none":
@@ -74,23 +79,50 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 webrtc = SmallWebRTCRequestHandler()
 
 
+async def disconnect(connection: SmallWebRTCConnection) -> None:
+    # A browser that has not connected yet would not notice the close, and would
+    # go on showing that it is connecting.
+    deadline = time.monotonic() + CONNECT_SECS
+    while connection.pc.connectionState in ("new", "connecting") and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    await connection.disconnect()
+
+
+async def hang_up(connection: SmallWebRTCConnection, session: CallSession) -> None:
+    """Close the browser's side. A slow or failed close is not a voice failure."""
+    if session.control:
+        # The voice layer must not log this as the caller hanging up.
+        session.control.ended = True
+    # Never cancel a close: aiortc would leave the browser connected for good.
+    closing = asyncio.create_task(disconnect(connection))
+    TASKS.add(closing)
+    closing.add_done_callback(TASKS.discard)
+    await asyncio.wait({closing}, timeout=CLEANUP_SECS)
+    if not closing.done():
+        logger.warning("Hanging up is taking over {}s for {}", CLEANUP_SECS, session.call_id)
+    elif not closing.cancelled() and (error := closing.exception()):
+        logger.warning("Hanging up failed for {}: {!r}", session.call_id, error)
+
+
 async def run_call(connection: SmallWebRTCConnection, session: CallSession) -> None:
+    hung_up = False
     try:
+        # The voice layer closes the call politely at the cap. This is the backstop.
+        limit_secs = config.MAX_CALL_SECS + longest_close(session.voice) + CLEANUP_SECS
         transport = SmallWebRTCTransport(
             connection, TransportParams(audio_in_enabled=True, audio_out_enabled=True)
         )
         layer = asyncio.create_task(voice.run_call(transport, session))
         try:
-            remaining = config.MAX_CALL_SECS + CAP_GRACE - session.elapsed()
-            done, _ = await asyncio.wait({layer}, timeout=max(0, remaining))
+            done, _ = await asyncio.wait({layer}, timeout=max(0, limit_secs - session.elapsed()))
             if done:
                 await layer
             else:
                 if not session.brain_tasks:
                     layer.cancel()
                 session.log("call_cap_reached", secs=config.MAX_CALL_SECS)
-                async with asyncio.timeout(CLEANUP_SECS):
-                    await connection.disconnect()
+                hung_up = True
+                await hang_up(connection, session)
         finally:
             if not layer.done():
                 if session.brain_tasks:
@@ -110,9 +142,14 @@ async def run_call(connection: SmallWebRTCConnection, session: CallSession) -> N
         logger.exception(f"call {session.call_id}: voice layer failed")
         session.log("voice_error", error=repr(e))
     finally:
-        ACTIVE.pop(connection.pc_id, None)
-        session.finish()
-        logger.info(f"call {session.call_id} ended after {session.elapsed():.1f}s")
+        try:
+            if not hung_up:
+                await hang_up(connection, session)
+        finally:
+            ACTIVE.pop(connection.pc_id, None)
+            VISITORS.pop(connection.pc_id, None)
+            session.finish()
+            logger.info(f"call {session.call_id} ended after {session.elapsed():.1f}s")
 
 
 @app.get("/")
@@ -148,6 +185,7 @@ async def offer(body: dict, request: Request):
     await admission.check_token(data.pop("turnstile_token", None), ip)
     visitor = admission.quota_key(ip)
     limit.check(visitor)
+    admission.check_concurrent(visitor, VISITORS.values())
     connection = None
 
     async def connected(peer: SmallWebRTCConnection) -> None:
@@ -159,6 +197,7 @@ async def offer(body: dict, request: Request):
         # Negotiation yields. Recheck atomically before starting a new pipeline.
         try:
             now = limit.check(visitor)
+            admission.check_concurrent(visitor, VISITORS.values())
             session = CallSession.start(
                 now=now, language=language, voice=config.VOICE, channel="browser"
             )
@@ -167,6 +206,7 @@ async def offer(body: dict, request: Request):
             raise
         limit.charge(visitor)
         ACTIVE[connection.pc_id] = session
+        VISITORS[connection.pc_id] = visitor
         logger.info(f"call {session.call_id} started (pc {connection.pc_id})")
         task = asyncio.create_task(run_call(connection, session))
         TASKS.add(task)

@@ -208,9 +208,11 @@ export async function startVoiceCall(options: StartCallOptions): Promise<VoiceCa
 
     if (!res.ok) {
       if (closed) return publicHandle;
-      const shouldNotify = !closed;
+      const refusal = res.status === 429 ? await res.json().catch(() => null) : null;
+      if (closed) return publicHandle;
       cleanup();
-      if (shouldNotify) onPhase("error", res.status === 429 ? "daily-limit" : "server-error");
+      if (res.status !== 429) onPhase("error", "server-error");
+      else onPhase("error", refusal?.detail === "too_many_calls" ? "too-many-calls" : "daily-limit");
       return publicHandle;
     }
 

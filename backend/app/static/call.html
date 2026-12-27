@@ -176,6 +176,10 @@ async function call() {
     body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type,
       request_data: { language: "es", turnstile_token: proof } }),
   });
+  const refusal = res.status === 429 ? await res.json().catch(() => null) : null;
+  if (refusal?.detail === "too_many_calls") throw new Error(lang === "es"
+    ? "Hay demasiadas llamadas abiertas ahora mismo. Inténtalo en unos minutos."
+    : "Too many calls are open right now. Please try again in a few minutes.");
   if (res.status === 429) throw new Error(lang === "es"
     ? "Has alcanzado el límite diario de llamadas. Vuelve mañana."
     : "Daily call limit reached. Please try again tomorrow.");

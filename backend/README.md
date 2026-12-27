@@ -16,7 +16,7 @@ HOST=127.0.0.1 TURNSTILE_DISABLED=1 CALLS_PER_VISITOR_PER_DAY=0 make run
 ```
 
 For local browser tests and the bench, the command above binds to loopback and
-disables Turnstile and the daily quota. Never expose this server through a public proxy.
+disables Turnstile, the daily quota and the limits on simultaneous calls. Never expose this server through a public proxy.
 A zero quota requires both settings. The call duration cap and provider charges still apply.
 
 From WSL, open `http://localhost:7860` in Chrome on Windows. The page shows your

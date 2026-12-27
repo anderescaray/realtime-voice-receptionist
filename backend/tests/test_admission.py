@@ -1,5 +1,4 @@
 import asyncio
-import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
@@ -33,6 +32,9 @@ def verifier(monkeypatch, tmp_path):
 
     monkeypatch.setattr(server.webrtc, "handle_web_request", AsyncMock(side_effect=negotiate))
     monkeypatch.setattr(server, "ACTIVE", {})
+    monkeypatch.setattr(server, "VISITORS", {})
+    monkeypatch.setattr(config, "MAX_CONCURRENT_CALLS", 5)
+    monkeypatch.setattr(config, "CONCURRENT_CALLS_PER_VISITOR", 2)
     return fake
 
 
@@ -111,37 +113,6 @@ def test_bound_and_midnight(monkeypatch):
     assert limit.counts == {"a": 1}
 
 
-@pytest.mark.parametrize("logged", [True, False])
-async def test_cap(tmp_path, monkeypatch, logged):
-    session = CallSession.start(now=NOW.astimezone(MADRID), calls_dir=tmp_path)
-    finish = Mock(wraps=session.finish)
-    monkeypatch.setattr(session, "finish", finish)
-    cancelled = asyncio.Event()
-
-    async def stuck(transport, session):
-        if logged:
-            session.log("call_cap_reached", secs=0.01)
-        try:
-            await asyncio.Future()
-        finally:
-            await asyncio.sleep(0)
-            session.log("caller_hung_up")
-            cancelled.set()
-
-    monkeypatch.setattr(server.voice, "run_call", stuck)
-    monkeypatch.setattr(server, "SmallWebRTCTransport", Mock())
-    monkeypatch.setattr(config, "MAX_CALL_SECS", 0.01)
-    monkeypatch.setattr(server, "CAP_GRACE", 0.01)
-    peer = Mock(disconnect=AsyncMock())
-    await asyncio.wait_for(server.run_call(peer, session), 1)
-    await asyncio.wait_for(cancelled.wait(), 1)
-    peer.disconnect.assert_awaited_once()
-    finish.assert_called_once()
-    events = [json.loads(line)["kind"] for line in session.log_path.read_text().splitlines()]
-    assert events.count("call_cap_reached") == 1
-    assert events[-3:] == ["caller_hung_up", "outcome", "call_ended"]
-
-
 async def test_public_config(verifier, monkeypatch):
     monkeypatch.setattr(config, "TURNSTILE_SITE_KEY", "public")
     async with httpx.AsyncClient(
@@ -200,6 +171,7 @@ async def test_unlimited_local_calls(verifier, monkeypatch):
     async with server.lifespan(server.app):
         warning.assert_any_call("Daily call limit disabled for local development")
         assert (await server.health())["daily_limit"] == "off"
+        connect_as(monkeypatch, *map(str, range(30)))
         for _ in range(30):
             assert (await post()).status_code == 200
         assert server.limit.counts == {}
@@ -207,32 +179,70 @@ async def test_unlimited_local_calls(verifier, monkeypatch):
         verifier.assert_not_called()
 
 
-@pytest.mark.parametrize("draining", [True, False])
-async def test_cap_lets_brain_finish(tmp_path, monkeypatch, draining):
-    """The cap can fire while the layer runs or while it already drains the brain."""
-    session = CallSession.start(now=NOW.astimezone(MADRID), calls_dir=tmp_path)
+def connect_as(monkeypatch, *ids):
+    """Give each negotiated call its own connection."""
+    peers = [Mock(pc_id=i, disconnect=AsyncMock()) for i in ids]
+    waiting = iter(peers)
 
-    async def brain():
-        await asyncio.sleep(0.1)
-        session.log("brain_reply")
+    async def negotiate(body, callback):
+        peer = next(waiting)
+        await callback(peer)
+        return {"pc_id": peer.pc_id}
 
-    async def layer(transport, session):
-        task = asyncio.create_task(brain())
-        session.brain_tasks.add(task)
-        task.add_done_callback(session.brain_tasks.discard)
-        try:
-            if not draining:
-                await asyncio.Future()
-        finally:
-            await asyncio.gather(*session.brain_tasks, return_exceptions=True)
+    monkeypatch.setattr(server.webrtc, "handle_web_request", AsyncMock(side_effect=negotiate))
+    return peers
 
-    monkeypatch.setattr(server.voice, "run_call", layer)
-    monkeypatch.setattr(server, "SmallWebRTCTransport", Mock())
-    monkeypatch.setattr(server, "CLEANUP_SECS", 0.02)
-    monkeypatch.setattr(config, "MAX_CALL_SECS", 0.01)
-    monkeypatch.setattr(server, "CAP_GRACE", 0.01)
-    await asyncio.wait_for(server.run_call(Mock(disconnect=AsyncMock()), session), 1)
-    await asyncio.sleep(0.15)  # a late write would land here
-    events = [json.loads(line)["kind"] for line in session.log_path.read_text().splitlines()]
-    assert events[-3:] == ["brain_reply", "outcome", "call_ended"]
-    assert not session.brain_tasks
+
+async def test_concurrent_calls_per_visitor(verifier, monkeypatch):
+    verifier.return_value = True
+    monkeypatch.setattr(config, "CALLS_PER_VISITOR_PER_DAY", 5)
+    connect_as(monkeypatch, "a", "b", "c", "d")
+    assert (await post("1")).status_code == 200
+    assert (await post("2")).status_code == 200
+    denied = await post("3")
+    assert denied.status_code == 429 and denied.json()["detail"] == "too_many_calls"
+    assert server.run_call.call_count == 2
+    assert server.limit.counts == {"192.0.2.1": 2}, "a refused call costs no quota"
+    assert (await post("4", "192.0.2.3")).status_code == 200
+    server.VISITORS.pop("a")  # that call ended
+    assert (await post("5")).status_code == 200
+
+
+async def test_concurrent_calls_on_the_server(verifier, monkeypatch):
+    verifier.return_value = True
+    monkeypatch.setattr(config, "MAX_CONCURRENT_CALLS", 2)
+    connect_as(monkeypatch, "a", "b")
+    assert (await post("1", "192.0.2.3")).status_code == 200
+    assert (await post("2", "192.0.2.4")).status_code == 200
+    denied = await post("3", "192.0.2.5")
+    assert denied.status_code == 429 and denied.json()["detail"] == "too_many_calls"
+
+
+async def test_simultaneous_offers_cannot_slip_past_the_limit(verifier, monkeypatch):
+    """All of them pass the first check, before any has negotiated."""
+    verifier.return_value = True
+    monkeypatch.setattr(config, "CALLS_PER_VISITOR_PER_DAY", 5)
+    peers = [Mock(pc_id=str(i), disconnect=AsyncMock()) for i in range(4)]
+    waiting = iter(peers)
+    together = asyncio.Barrier(4)
+
+    async def negotiate(body, callback):
+        peer = next(waiting)
+        await together.wait()
+        await callback(peer)
+        return {"pc_id": peer.pc_id}
+
+    monkeypatch.setattr(server.webrtc, "handle_web_request", AsyncMock(side_effect=negotiate))
+    codes = [r.status_code for r in await asyncio.gather(*(post(str(i)) for i in range(4)))]
+    assert sorted(codes) == [200, 200, 429, 429]
+    assert server.run_call.call_count == 2
+    assert sum(p.disconnect.await_count for p in peers) == 2
+
+
+@pytest.mark.parametrize("setting", ["MAX_CONCURRENT_CALLS", "CONCURRENT_CALLS_PER_VISITOR"])
+async def test_concurrent_limits_cannot_be_zero(verifier, monkeypatch, setting):
+    monkeypatch.setattr(config, setting, 0)
+    monkeypatch.setattr(config, "VOICE", "none")
+    with pytest.raises(RuntimeError, match="at least 1"):
+        async with server.lifespan(server.app):
+            pytest.fail("server started without room for a call")
