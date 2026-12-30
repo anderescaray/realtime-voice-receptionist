@@ -277,9 +277,7 @@ class CallControl(BaseObserver):
 
     def on_model_audio(self) -> None:
         if self.session is not None and not self.closing:
-            self._emit_logs(
-                self.hygiene.on_agent_audio_started(self.session.elapsed(), is_phrase=False)
-            )
+            self._emit_logs(self.hygiene.on_model_audio_produced(self.session.elapsed()))
 
     async def on_push_frame(self, data: FramePushed):
         if not data.first_push:
@@ -414,7 +412,11 @@ class CallControl(BaseObserver):
                 if now >= self.goodbye_at:
                     await self.end(None)
                     return
-            elif WARNING_MIN_SECS < remaining <= 30 and not self.warned:
+            elif (
+                WARNING_MIN_SECS < remaining <= 30
+                and not self.warned
+                and self.hygiene.guard_state == "idle"
+            ):
                 self.warned = True
                 await self.play("cap_warning")
                 return

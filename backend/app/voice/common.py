@@ -41,12 +41,20 @@ _QUOTA_TERMS = re.compile(
     re.I,
 )
 _HTTP_STATUS_RE = re.compile(
-    r"\b(?:http[/\s]*|status(?:_code)?[:=\s]+)(401|402|403|429|5\d\d)\b", re.I
+    r"\b(?:http[/\s]*|error\s+code[:=\s]+|status(?:_code)?[:=\s]+|code[:=\s]+)"
+    r"(401|402|403|429|5\d\d)\b",
+    re.I,
 )
 _GRPC_QUOTA_RE = re.compile(r"\bRESOURCE_EXHAUSTED\b")
 _GRPC_AUTH_RE = re.compile(r"\b(?:UNAUTHENTICATED|PERMISSION_DENIED)\b")
 _GRPC_UNAVAILABLE_RE = re.compile(r"\b(?:UNAVAILABLE|DEADLINE_EXCEEDED)\b")
 _WS_AUTH_RE = re.compile(r"\b(?:invalid_api_key|authentication_error|unauthenticated)\b", re.I)
+_SECRET_QUERY_RE = re.compile(
+    r"([?&](?:key|api_key|apikey|token|access_token)=)[^&\s'\"]+",
+    re.I,
+)
+_SECRET_BEARER_RE = re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}", re.I)
+_SECRET_TOKEN_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,})")
 _NET_CLASS_NAMES = (
     "Timeout",
     "Connection",
@@ -57,6 +65,13 @@ _NET_CLASS_NAMES = (
     "ConnectionClosed",
     "WebSocketException",
 )
+
+
+def _redact_secrets(text: str) -> str:
+    text = _SECRET_QUERY_RE.sub(r"\1[REDACTED]", text)
+    text = _SECRET_BEARER_RE.sub(r"\1[REDACTED]", text)
+    text = _SECRET_TOKEN_RE.sub("[REDACTED]", text)
+    return text
 
 
 def _extract_status_code(exc: Any) -> int | None:
@@ -121,6 +136,14 @@ def _error_text(exc: Any) -> str:
                 value = None
         if value is not None:
             parts.append(str(value))
+    response = getattr(exc, "response", None)
+    if response is not None:
+        try:
+            resp_text = getattr(response, "text", None)
+        except Exception:
+            resp_text = None
+        if isinstance(resp_text, str) and resp_text:
+            parts.append(resp_text)
     return " ".join(p for p in parts if p)
 
 
@@ -156,11 +179,15 @@ def classify_provider_error(exc: Any) -> str:
 
     has_quota_text = bool(_QUOTA_TERMS.search(text))
 
-    # 1. Quota: HTTP 402, or HTTP 429 / gRPC RESOURCE_EXHAUSTED mentioning
+    # 1. Quota: HTTP 402, or HTTP 429 / gRPC RESOURCE_EXHAUSTED / RATE_LIMIT mentioning
     #    quota/credit/billing/balance, or explicit Pipecat ErrorCategory.QUOTA.
     if category_hint == ErrorCategory.QUOTA or status == 402:
         return "quota"
-    if (status == 429 or grpc_status == "RESOURCE_EXHAUSTED") and has_quota_text:
+    if (
+        status == 429
+        or grpc_status == "RESOURCE_EXHAUSTED"
+        or category_hint == ErrorCategory.RATE_LIMIT
+    ) and has_quota_text:
         return "quota"
 
     # 2. Auth: HTTP 401/403, gRPC UNAUTHENTICATED/PERMISSION_DENIED, or Pipecat auth categories.
@@ -211,6 +238,7 @@ async def handle_provider_error(
     provider: str,
     exc: Any,
     detail: str | None = None,
+    play_close: bool = True,
 ) -> str:
     """Log `provider_error` and end the call politely with `technical_close` (§7.5)."""
     category = classify_provider_error(exc)
@@ -221,9 +249,15 @@ async def handle_provider_error(
         "provider_error",
         provider=provider,
         category=category,
-        detail=raw_detail[:500],
+        detail=_redact_secrets(raw_detail)[:500],
     )
-    await control.end("technical_close", immediate=True)
+    if play_close:
+        await control.end("technical_close", immediate=True)
+    else:
+        control.closing = True
+        control.hygiene.mark_closing()
+        if control.worker is not None:
+            await control.worker.cancel()
     return category
 
 
@@ -291,12 +325,17 @@ def ask_clinic_tool(session: CallSession, brain: Brain) -> FunctionSchema:
         except Exception as exc:
             result = unavailable(session, language, exc)
 
-        if (
-            not timed_out
-            and result.get("error") == "brain_unavailable"
-            and isinstance(err := getattr(brain, "last_error", None), BaseException)
-            and classify_provider_error(err) in ("quota", "auth")
-        ):
+        err = None
+        if not timed_out and result.get("error") == "brain_unavailable":
+            error_for = getattr(brain, "error_for", None)
+            candidate = (
+                error_for(task)
+                if callable(error_for) and not asyncio.iscoroutinefunction(error_for)
+                else getattr(brain, "last_error", None)
+            )
+            if isinstance(candidate, BaseException):
+                err = candidate
+        if err is not None and classify_provider_error(err) in ("quota", "auth"):
             await handle_provider_error(session, control, provider="anthropic", exc=err)
             await params.result_callback({"say": "", "phrase": "technical_close"})
             return
@@ -497,6 +536,7 @@ async def run_pipeline(
 
     control.bind(session, transport.output(), aggregators.user().context, worker, transcripts)
     greeted = False
+    pipeline_running = False
 
     async def on_pipeline_error(worker, frame: ErrorFrame):
         if isinstance(frame.processor, (BaseInputTransport, BaseOutputTransport)):
@@ -507,6 +547,7 @@ async def run_pipeline(
             provider=provider_name(frame.processor, fallback=session.voice),
             exc=frame,
             detail=frame.error,
+            play_close=greeted and pipeline_running,
         )
 
     add_handler = getattr(worker, "add_event_handler", None)
@@ -531,6 +572,8 @@ async def run_pipeline(
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
+        control.closing = True
+        control.hygiene.mark_closing()
         if not control.ended:
             session.log("caller_hung_up")
         await worker.cancel()
@@ -539,7 +582,11 @@ async def run_pipeline(
     try:
         runner = WorkerRunner(handle_sigint=False)
         await runner.add_workers(worker)
-        await runner.run()
+        pipeline_running = True
+        try:
+            await runner.run()
+        finally:
+            pipeline_running = False
     except Exception as exc:
         if greeted and not control.closing:
             await handle_provider_error(
@@ -547,6 +594,7 @@ async def run_pipeline(
                 control,
                 provider=provider_name(exc, fallback=session.voice),
                 exc=exc,
+                play_close=False,
             )
         else:
             raise

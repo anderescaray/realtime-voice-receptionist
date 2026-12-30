@@ -78,9 +78,13 @@ class CallHygiene:
         self.turn: int = 0
         self.turn_answered: bool = True
         self.turn_skipped_logged: bool = False
+        self.last_turn_at: float | None = None
 
         self.agent_speaking: bool = False
+        self.answering_audio_speaking: bool = False
+        self.active_phrase: str | None = None
         self.agent_audio_end: float | None = None
+        self.last_answering_audio_at: float | None = None
         self.busy_depth: int = 0
         self.closing: bool = False
 
@@ -92,6 +96,7 @@ class CallHygiene:
         self.guard_firings: int = 0
         self.consecutive_failures: int = 0
         self.held_while_busy: bool = False
+        self.resume_guard_on_audio_end: bool = False
 
         self.idle_prompts: int = 0
         self.idle_deadline: float | None = None
@@ -102,6 +107,16 @@ class CallHygiene:
             self.turn_skipped_logged = True
             return [LogEvent("turn_skipped", {"turn": self.turn})]
         return []
+
+    def _arm_guard_now(self, now: float, *, armed_at: float | None = None) -> None:
+        base = now if armed_at is None else armed_at
+        if self.guard_state == "idle":
+            self.guard_state = "armed"
+        self.guard_turn = self.turn
+        self.guard_armed_at = base
+        self.guard_deadline = base + self.settings.response_timeout_secs
+        self.held_while_busy = False
+        self.resume_guard_on_audio_end = False
 
     def on_caller_speech_started(
         self, now: float, *, speech_start: float | None = None
@@ -124,6 +139,7 @@ class CallHygiene:
         self.guard_state = "idle"
         self.guard_deadline = None
         self.held_while_busy = False
+        self.resume_guard_on_audio_end = False
         return []
 
     def on_caller_transcript(self, now: float, *, echo: bool = False) -> list[Action]:
@@ -137,29 +153,47 @@ class CallHygiene:
         self.idle_held = False
 
         self.turn += 1
-        self.turn_answered = False
+        self.last_turn_at = now
         self.turn_skipped_logged = False
         self.guard_attempt = 0
 
-        if not self.agent_speaking:
-            self.guard_state = "armed"
-            self.guard_turn = self.turn
-            self.guard_armed_at = now
-            if self.busy_depth > 0:
-                self.guard_deadline = None
-                self.held_while_busy = True
-            else:
-                self.guard_deadline = now + self.settings.response_timeout_secs
-                self.held_while_busy = False
-        else:
+        if self.answering_audio_speaking and self.active_phrase != "greeting":
+            # A lagging caller transcript arrived while the agent is already speaking its reply.
+            self.turn_answered = True
             self.guard_state = "idle"
             self.guard_deadline = None
             self.held_while_busy = False
+            self.resume_guard_on_audio_end = False
+            return actions
+
+        self.turn_answered = False
+        if self.agent_speaking:
+            # Greeting or a non-answering clip (e.g. hold) is playing: defer arming until it ends
+            # (and until any busy scope closes).
+            self.guard_state = "idle"
+            self.guard_deadline = None
+            self.resume_guard_on_audio_end = True
+            self.held_while_busy = self.busy_depth > 0
+        elif self.busy_depth > 0:
+            self.guard_state = "armed"
+            self.guard_turn = self.turn
+            self.guard_armed_at = now
+            self.guard_deadline = None
+            self.held_while_busy = True
+            self.resume_guard_on_audio_end = False
+        else:
+            self.guard_state = "armed"
+            self._arm_guard_now(now, armed_at=now)
         return actions
 
     def on_transcript_missing(self, now: float, *, speech_end: float) -> list[Action]:
         """Handle `transcript_missing` (§5.11, §7.1): arms only the silence guard."""
         if self.closing:
+            return []
+        # Never arm or overwrite if the agent already answered this speech, or a newer turn arrived.
+        if self.last_answering_audio_at is not None and self.last_answering_audio_at >= speech_end:
+            return []
+        if self.last_turn_at is not None and self.last_turn_at > speech_end:
             return []
 
         actions = self._maybe_skip_previous_turn()
@@ -168,25 +202,64 @@ class CallHygiene:
         self.idle_held = False
 
         self.turn += 1
+        self.last_turn_at = speech_end
         self.turn_answered = False
         self.turn_skipped_logged = False
         self.guard_attempt = 0
 
-        if not self.agent_speaking:
-            self.guard_state = "armed"
-            self.guard_turn = self.turn
-            self.guard_armed_at = speech_end
-            if self.busy_depth > 0:
-                self.guard_deadline = None
-                self.held_while_busy = True
-            else:
-                self.guard_deadline = speech_end + self.settings.response_timeout_secs
-                self.held_while_busy = False
-        else:
+        if self.answering_audio_speaking and self.active_phrase != "greeting":
+            self.turn_answered = True
             self.guard_state = "idle"
             self.guard_deadline = None
             self.held_while_busy = False
+            self.resume_guard_on_audio_end = False
+            return actions
+
+        if self.agent_speaking:
+            self.guard_state = "idle"
+            self.guard_deadline = None
+            self.resume_guard_on_audio_end = True
+            self.held_while_busy = self.busy_depth > 0
+        elif self.busy_depth > 0:
+            self.guard_state = "armed"
+            self.guard_turn = self.turn
+            self.guard_armed_at = speech_end
+            self.guard_deadline = None
+            self.held_while_busy = True
+            self.resume_guard_on_audio_end = False
+        else:
+            self.guard_state = "armed"
+            self._arm_guard_now(now, armed_at=speech_end)
         return actions
+
+    def on_model_audio_produced(self, now: float) -> list[Action]:
+        """Handle model audio leaving playout without sticking `agent_speaking`."""
+        if self.closing:
+            return []
+        self.last_answering_audio_at = now
+        self.idle_deadline = None
+        self.idle_held = False
+        self.resume_guard_on_audio_end = False
+        self.held_while_busy = False
+        self.turn_answered = True
+
+        if self.guard_state == "recovering":
+            armed_at = now if self.guard_armed_at is None else self.guard_armed_at
+            extra = round(max(0.0, now - armed_at), 3)
+            self.consecutive_failures = 0
+            self.guard_state = "idle"
+            self.guard_deadline = None
+            return [
+                LogEvent(
+                    "silence_guard_recovered",
+                    {"turn": self.guard_turn, "extra_secs": extra},
+                )
+            ]
+
+        if self.guard_state == "armed":
+            self.guard_state = "idle"
+            self.guard_deadline = None
+        return []
 
     def on_agent_audio_started(
         self,
@@ -195,13 +268,30 @@ class CallHygiene:
         is_phrase: bool = False,
         phrase_id: str | None = None,
     ) -> list[Action]:
-        """Handle agent audio leaving the server (model speech or fixed phrase)."""
+        """Handle agent audio leaving the output transport (model speech or fixed phrase)."""
         self.agent_speaking = True
+        self.active_phrase = phrase_id if is_phrase else None
         self.idle_deadline = None
         self.idle_held = False
 
         if is_phrase and phrase_id == "recover":
+            self.answering_audio_speaking = False
             return []
+
+        if is_phrase and phrase_id in _NON_ANSWERING_PHRASES:
+            self.answering_audio_speaking = False
+            # Pause an active guard wait while the progress/warning clip plays, and re-arm
+            # when it finishes if the turn is still unanswered.
+            if self.guard_state in ("armed", "recovering") or (
+                self.turn > 0 and not self.turn_answered
+            ):
+                self.resume_guard_on_audio_end = True
+                self.guard_deadline = None
+            return []
+
+        self.answering_audio_speaking = True
+        if not is_phrase or phrase_id != "greeting":
+            self.last_answering_audio_at = now
 
         actions: list[Action] = []
         if self.guard_state == "recovering" and not is_phrase:
@@ -211,6 +301,7 @@ class CallHygiene:
             self.guard_state = "idle"
             self.guard_deadline = None
             self.held_while_busy = False
+            self.resume_guard_on_audio_end = False
             self.turn_answered = True
             actions.append(
                 LogEvent(
@@ -221,26 +312,43 @@ class CallHygiene:
             return actions
 
         if self.guard_state == "armed":
-            if not is_phrase or phrase_id not in _NON_ANSWERING_PHRASES:
-                self.guard_state = "idle"
-                self.guard_deadline = None
-                self.held_while_busy = False
+            self.guard_state = "idle"
+            self.guard_deadline = None
+            self.held_while_busy = False
+            self.resume_guard_on_audio_end = False
+            if not is_phrase or phrase_id != "greeting":
                 self.turn_answered = True
-            else:
-                # A non-answering clip (e.g. hold) disarms the active wait; if a busy
-                # scope is open, ending that scope re-arms with a fresh deadline.
-                self.guard_state = "idle"
-                self.guard_deadline = None
-        elif not is_phrase or phrase_id not in _NON_ANSWERING_PHRASES:
+        elif not is_phrase or phrase_id != "greeting":
             self.turn_answered = True
+            self.resume_guard_on_audio_end = False
 
         return actions
 
     def on_agent_audio_ended(self, now: float, *, goodbye_pending: bool = False) -> list[Action]:
-        """Handle agent audio finishing; starts the dead-air timer when idle (§7.4)."""
+        """Handle agent audio finishing; resumes deferred guard or starts dead-air timer (§7.4)."""
+        was_answering = self.answering_audio_speaking and self.active_phrase != "greeting"
         self.agent_speaking = False
+        self.answering_audio_speaking = False
+        self.active_phrase = None
         self.agent_audio_end = now
-        if self.closing or goodbye_pending or self.guard_state != "idle":
+        if was_answering:
+            self.last_answering_audio_at = now
+
+        if self.closing:
+            return []
+
+        # Re-arm the guard if a non-answering clip or greeting just finished for an unanswered turn.
+        if (self.resume_guard_on_audio_end or self.held_while_busy) and not self.turn_answered:
+            if self.busy_depth > 0:
+                self.held_while_busy = True
+                self.resume_guard_on_audio_end = False
+                self.guard_deadline = None
+                return []
+            self._arm_guard_now(now, armed_at=now)
+            return []
+
+        self.resume_guard_on_audio_end = False
+        if goodbye_pending or self.guard_state != "idle":
             return []
         if self.busy_depth > 0:
             self.idle_held = True
@@ -269,15 +377,20 @@ class CallHygiene:
         if self.busy_depth > 0 or self.closing:
             return []
 
-        if self.held_while_busy:
+        if self.held_while_busy or self.resume_guard_on_audio_end:
             self.held_while_busy = False
-            if not self.agent_speaking and not self.turn_answered:
-                if self.guard_state == "idle":
-                    self.guard_state = "armed"
-                    self.guard_turn = self.turn
-                self.guard_armed_at = now
-                self.guard_deadline = now + self.settings.response_timeout_secs
+            if self.turn_answered:
+                self.resume_guard_on_audio_end = False
+                self.guard_state = "idle"
+                self.guard_deadline = None
+            elif self.agent_speaking and not self.answering_audio_speaking:
+                # A progress clip (e.g. hold_diary) is still playing: re-arm when it finishes.
+                self.resume_guard_on_audio_end = True
+                self.guard_deadline = None
+            elif not self.agent_speaking:
+                self._arm_guard_now(now, armed_at=now)
             else:
+                self.resume_guard_on_audio_end = False
                 self.guard_state = "idle"
                 self.guard_deadline = None
             return []
@@ -297,6 +410,7 @@ class CallHygiene:
         self.guard_state = "idle"
         self.guard_deadline = None
         self.held_while_busy = False
+        self.resume_guard_on_audio_end = False
         self.idle_deadline = None
         self.idle_held = False
 

@@ -220,7 +220,7 @@ class Transcripts(BaseObserver):
                 speech=turn.speech,
                 waited_secs=round(self.session.elapsed() - turn.end, 3),
             )
-            if self.on_missing:
+            if self.on_missing and not turn.answered:
                 self.on_missing(turn.end)
 
     async def caller(self, turn, text, language, now):

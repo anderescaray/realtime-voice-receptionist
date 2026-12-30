@@ -846,3 +846,242 @@ async def test_pipeline_fatal_error_frame_plays_technical_close_without_deadlock
     assert "provider_quota" in outcome["flags"]
     assert outcome["no_action_reason"] == "technical_failure"
     assert len(transport.output().written) >= 2  # greeting + technical_close audio sent
+
+
+# --- Round 1 review regression tests ----------------------------------------
+
+
+def test_non_answering_hold_clip_and_busy_exit_preserve_silence_guard():
+    # 1. Cascade hold without busy(): guard pauses while hold plays, re-arms when hold ends.
+    h = CallHygiene(supports_nudge=True, settings=HygieneSettings(response_timeout_secs=5.0))
+    h.on_caller_transcript(1.0)
+    assert h.on_agent_audio_started(2.2, is_phrase=True, phrase_id="hold_short") == []
+    assert h.tick(8.0) == []  # hold still playing
+    assert h.on_agent_audio_ended(3.5) == []
+    # Re-armed with fresh 5.0 s deadline at 8.5.
+    assert h.guard_state == "armed" and h.guard_deadline == 8.5
+    assert h.tick(8.4) == []
+    assert h.tick(8.5)[0] == LogEvent(
+        "silence_guard_fired", {"turn": 1, "waited_secs": 5.0, "attempt": 1}
+    )
+
+    # 2. Brain finishes busy() while hold_diary is still playing -> guard re-arms when hold ends.
+    h2 = CallHygiene(supports_nudge=True, settings=HygieneSettings(response_timeout_secs=5.0))
+    h2.on_caller_transcript(0.0)
+    h2.on_busy_started(0.5)
+    h2.on_agent_audio_started(1.5, is_phrase=True, phrase_id="hold_diary")
+    h2.on_busy_ended(2.0)  # hold_diary still playing!
+    assert h2.guard_deadline is None
+    h2.on_agent_audio_ended(3.0)
+    assert h2.guard_state == "armed" and h2.guard_deadline == 8.0
+    assert h2.tick(8.0)[0] == LogEvent(
+        "silence_guard_fired", {"turn": 1, "waited_secs": 5.0, "attempt": 1}
+    )
+
+    # 3. Lagging caller transcript during hold inside busy() still arms after both end.
+    h3 = CallHygiene(supports_nudge=True, settings=HygieneSettings(response_timeout_secs=5.0))
+    h3.on_busy_started(0.5)
+    h3.on_agent_audio_started(1.0, is_phrase=True, phrase_id="hold")
+    h3.on_caller_transcript(1.2)
+    h3.on_agent_audio_ended(2.0)
+    assert h3.guard_deadline is None  # still busy
+    h3.on_busy_ended(2.5)
+    assert h3.guard_state == "armed" and h3.guard_deadline == 7.5
+
+
+def test_transcript_missing_after_agent_answered_or_newer_turn_does_not_arm():
+    h = CallHygiene(supports_nudge=False, settings=HygieneSettings(response_timeout_secs=5.0))
+    # Agent already answered at t=3.5..4.5 for caller speech that ended at t=3.0.
+    h.on_agent_audio_started(3.5, is_phrase=False)
+    h.on_agent_audio_ended(4.5)
+    # 2 s timer fires at t=5.0 with speech_end=3.0 -> must NOT arm or fire guard!
+    assert h.on_transcript_missing(5.0, speech_end=3.0) == []
+    assert h.guard_state == "idle"
+    assert h.tick(9.0) == []
+
+    # A stale segment (speech_end=6.0) arriving after a newer turn at t=7.0 -> ignored!
+    h.on_caller_transcript(7.0)
+    assert h.on_transcript_missing(8.0, speech_end=6.0) == []
+    assert h.turn == 1 and h.guard_deadline == 12.0
+
+
+def test_model_audio_produced_interrupted_before_output_does_not_stick_agent_speaking():
+    h = CallHygiene(supports_nudge=True, settings=HygieneSettings(response_timeout_secs=5.0))
+    h.on_caller_transcript(1.0)
+    assert h.tick(6.0)[0] == LogEvent(
+        "silence_guard_fired", {"turn": 1, "waited_secs": 5.0, "attempt": 1}
+    )
+    # ModelPlayout pushes model audio -> recovers guard without sticking agent_speaking=True.
+    assert h.on_model_audio_produced(7.0) == [
+        LogEvent("silence_guard_recovered", {"turn": 1, "extra_secs": 1.0})
+    ]
+    assert not h.agent_speaking
+    # Caller barges in right away (audio dropped before BotStartedSpeakingFrame) ->
+    # guard still arms!
+    h.on_caller_transcript(8.0)
+    assert h.guard_state == "armed" and h.guard_deadline == 13.0
+
+
+def test_lagging_transcript_during_answering_speech_does_not_trigger_false_skip():
+    h = CallHygiene(supports_nudge=True, settings=HygieneSettings(response_timeout_secs=5.0))
+    h.on_agent_audio_started(2.0, is_phrase=False)
+    assert h.on_caller_transcript(2.5) == []
+    assert h.turn_answered is True
+    h.on_agent_audio_ended(4.0)
+    # Next turn must NOT emit a spurious turn_skipped for turn 1.
+    assert h.on_caller_transcript(5.0) == []
+
+
+def test_classify_provider_error_additional_payloads_and_secret_redaction(control_env):
+    # ErrorCategory.RATE_LIMIT + quota text -> quota.
+    assert (
+        common.classify_provider_error(
+            ErrorFrame(
+                error="You exceeded your current quota",
+                category=ErrorCategory.RATE_LIMIT,
+            )
+        )
+        == "quota"
+    )
+    # Text-only Error code: 429 / 503 -> unavailable.
+    assert common.classify_provider_error(RuntimeError("Error code: 429 - Rate limit reached")) == (
+        "unavailable"
+    )
+    assert common.classify_provider_error(
+        RuntimeError("Error code: 503 - Service Unavailable")
+    ) == ("unavailable")
+
+    # httpx-style exception keeping quota body in response.text.
+    class FakeHTTPXError(Exception):
+        def __init__(self):
+            super().__init__("Client error '429 Too Many Requests'")
+            self.response = SimpleNamespace(status_code=429, text='{"error":"credit balance low"}')
+
+    assert common.classify_provider_error(FakeHTTPXError()) == "quota"
+
+    # Secret redaction removes query keys, Bearer tokens, and sk-/AIza keys.
+    redacted = common._redact_secrets(
+        "wss://api.example.com?key=AIzaSySecret1234567890&api_key=abc123 "
+        "Authorization: Bearer tok_secret_value sk-ant-api03-secretvalue123"
+    )
+    assert "AIzaSySecret" not in redacted
+    assert "abc123" not in redacted
+    assert "tok_secret_value" not in redacted
+    assert "sk-ant-api03-secretvalue123" not in redacted
+
+
+async def test_disconnect_suppresses_teardown_provider_error_and_startup_error_does_not_hang(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(config, "CLIPS_VOICE_SET", "kokoro-ef_dora")
+    monkeypatch.setattr(control, "JITTER_TAIL_SECS", 0.0)
+    monkeypatch.setattr(control, "DRAIN_SPEECH_SECS", 5.0)  # would fail timeout if settle ran!
+
+    # 1. Disconnect marks control.closing so teardown ErrorFrame is ignored.
+    s1 = make_session(tmp_path, voice="cascade")
+    c1 = common.control_for(s1)
+    handlers = {}
+    transport = Mock()
+    transport.event_handler.side_effect = lambda name: lambda fn: handlers.setdefault(name, fn)
+    worker = Mock()
+    worker.cancel = AsyncMock()
+    worker_handlers = {}
+    worker.add_event_handler.side_effect = lambda name, fn: worker_handlers.setdefault(name, fn)
+    runner = AsyncMock()
+
+    async def run_disconnect():
+        await handlers["on_client_disconnected"](transport, None)
+        assert c1.closing is True
+        await worker_handlers["on_pipeline_error"](
+            worker, ErrorFrame(error="Error closing websocket", category=ErrorCategory.CONNECTIVITY)
+        )
+
+    runner.run.side_effect = run_disconnect
+    monkeypatch.setattr(common, "WorkerRunner", Mock(return_value=runner))
+    monkeypatch.setattr(common, "PipelineWorker", Mock(return_value=worker))
+    await asyncio.wait_for(
+        common.run_pipeline(transport, s1, Mock(), Mock(), usage=Mock()), timeout=1.0
+    )
+    s1.finish()
+    events1 = read_events(s1)
+    assert not any(e["kind"] == "provider_error" for e in events1)
+    assert any(e["kind"] == "caller_hung_up" for e in events1)
+
+    # 2. Startup error before greeted logs provider_error and exits immediately (no settle hang).
+    s2 = make_session(tmp_path, voice="gemini")
+    worker2 = Mock()
+    worker2.cancel = AsyncMock()
+    worker2_handlers = {}
+    worker2.add_event_handler.side_effect = lambda name, fn: worker2_handlers.setdefault(name, fn)
+    runner2 = AsyncMock()
+
+    async def run_startup_fail():
+        await worker2_handlers["on_pipeline_error"](
+            worker2,
+            ErrorFrame(
+                error="Quota exceeded at start",
+                exception=FakeHTTPStatusError(402, "Quota exceeded"),
+                category=ErrorCategory.QUOTA,
+            ),
+        )
+
+    runner2.run.side_effect = run_startup_fail
+    monkeypatch.setattr(common, "WorkerRunner", Mock(return_value=runner2))
+    monkeypatch.setattr(common, "PipelineWorker", Mock(return_value=worker2))
+    await asyncio.wait_for(
+        common.run_pipeline(transport, s2, Mock(), Mock(), usage=Mock()), timeout=1.0
+    )
+    s2.finish()
+    events2 = read_events(s2)
+    assert any(e["kind"] == "provider_error" and e["category"] == "quota" for e in events2)
+    outcome2 = next(e for e in events2 if e["kind"] == "outcome")
+    assert "provider_quota" in outcome2["flags"]
+    assert outcome2["no_action_reason"] == "technical_failure"
+
+
+async def test_pending_change_discarded_on_voice_unresponsive_and_echo_keeps_goodbye(control_env):
+    from engine.store import NewPatient
+
+    c, s, clock, _ = control_env(voice="cascade")
+    s.stage_register(
+        NewPatient(
+            first="Ana",
+            last1="Pérez",
+            last2=None,
+            dob="1990-01-01",
+            phone="+442079460123",
+            language="es",
+        )
+    )
+    assert s.pending is not None
+    clock.return_value = 1.0
+    c.caller_said("Hola")
+    clock.return_value = 6.0
+    await c.tick()
+    await drain_clip(c)
+    clock.return_value = 11.0
+    await c.tick()
+    await drain_clip(c)
+    clock.return_value = 16.0
+    ending = asyncio.create_task(c.tick())
+    async with asyncio.timeout(1):
+        while not c.playing:
+            await asyncio.sleep(0.01)
+    await drain_clip(c)
+    await asyncio.wait_for(ending, 1)
+    s.finish()
+
+    events = read_events(s)
+    assert any(e["kind"] == "discarded" and e["by"] == "finish" for e in events)
+    outcome = next(e for e in events if e["kind"] == "outcome")
+    assert outcome["no_action_reason"] == "technical_failure"
+    assert "voice_unresponsive" in outcome["flags"]
+
+    # Echo during goodbye grace window must not cancel hang-up (§7.5, §7.7).
+    c2, s2, clock2, _ = control_env(voice="cascade")
+    s2.record_no_action("info_only")
+    clock2.return_value = 5.0
+    c2.agent_said(SimpleNamespace(content="Gracias, hasta luego.", interrupted=False))
+    assert c2.goodbye_at == 5.0 + config.HANGUP_GRACE_SECS
+    c2.caller_said("Espere un momento", echo=True)
+    assert c2.goodbye_at == 5.0 + config.HANGUP_GRACE_SECS
