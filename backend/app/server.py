@@ -183,11 +183,16 @@ async def index():
 
 @app.get("/health")
 async def health():
-    tts = config.CASCADE_TTS if config.VOICE == "cascade" else None
+    if config.VOICE == "cascade":
+        tts = config.CASCADE_TTS
+        tts_model = voice.load("cascade").tts_price_model()
+    else:
+        tts, tts_model = None, None
     return {
         "ok": True,
         "voice": config.VOICE,
         "tts": tts,
+        "tts_model": tts_model,
         "active_calls": len(ACTIVE),
         "daily_limit": "off" if admission.unlimited() else "on",
         "turnstile": "off" if config.TURNSTILE_DISABLED else "on",

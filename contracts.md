@@ -45,7 +45,7 @@ Rules:
 | VOICE | Option | What it is | Status |
 |---|---|---|---|
 | `gemini` | A1 | Gemini Live, speech to speech | Built (no tools yet). **Primary, provisional** |
-| `cascade` | B | Deepgram Flux speech-to-text, Claude Haiku 5.5, Kokoro speech on the host. With `CASCADE_TTS=elevenlabs` (option **B2**), ElevenLabs speech instead (`ELEVENLABS_MODEL`, default `eleven_flash_v2_5`; `ELEVENLABS_VOICE_ID`) | Built (no tools yet). **Fallback**. B2 built, not yet measured (VO-11) |
+| `cascade` | B | Deepgram Flux speech-to-text, Claude Haiku 5.5, Kokoro speech on the host. With `CASCADE_TTS=elevenlabs` (option **B2**), ElevenLabs speech instead (`ELEVENLABS_MODEL`, default `eleven_flash_v2_5`; `ELEVENLABS_VOICE_ID`) | Built with clinic tools (VO-02). **Fallback**. B2 built, not yet measured (VO-11) |
 | `openai` | A2 | OpenAI GPT-Live-1 (`gpt-live-1`, Live API), speech to speech | Built, voice only: no tools, no brain hand-off (VO-08). Brain hand-off in VO-05 (optional candidate for VO-12) |
 | `none` | – | Silent stub: wires audio in and out, says nothing | Built. Plumbing tests only |
 

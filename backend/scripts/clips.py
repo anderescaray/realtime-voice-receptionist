@@ -111,6 +111,12 @@ def main(argv=None):
         return
 
     partial.mkdir(exist_ok=True, parents=True)
+    expected_names = {name for name, *_ in lines}
+    manifest_records = {
+        name: info
+        for name, info in reusable(partial, engine, model, voice).items()
+        if name in expected_names and (partial / name).is_file()
+    }
     records = {}
     for name, _, lang, text in lines:
         audio = reuse(name, text, sources)
@@ -122,18 +128,34 @@ def main(argv=None):
             print(name, round(len(audio) / 48000, 2))
         (partial / name).write_bytes(audio)
         records[name] = dict(text=text, sha256=hashlib.sha256(audio).hexdigest())
-        # Saved after every clip, so a failed run's renders are reused next time.
-        write_manifest(partial, voice_set, engine, model, voice, records)
+        # Saved after every clip, keeping prior partial renders across retries.
+        write_manifest(partial, voice_set, engine, model, voice, manifest_records | records)
+
+    write_manifest(partial, voice_set, engine, model, voice, records)
+    keep = set(records) | {"manifest.json"}
+    for extra in list(partial.iterdir()):
+        if extra.name not in keep:
+            if extra.is_dir():
+                shutil.rmtree(extra)
+            else:
+                extra.unlink()
 
     old = clips.DIRECTORY / f"{voice_set}.old"
     shutil.rmtree(old, ignore_errors=True)
     if directory.exists():
         directory.rename(old)
     partial.rename(directory)
+    try:
+        clips.load.cache_clear()
+        clips.load(voice_set)
+    except Exception:
+        directory.rename(partial)
+        if old.exists():
+            old.rename(directory)
+        clips.load.cache_clear()
+        raise
     shutil.rmtree(old, ignore_errors=True)
     print(f"{voice_set}: {len(todo)} rendered, {len(lines) - len(todo)} reused")
-    clips.load.cache_clear()
-    clips.load(voice_set)
 
 
 if __name__ == "__main__":
