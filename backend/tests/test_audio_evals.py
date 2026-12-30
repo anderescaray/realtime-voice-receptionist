@@ -615,6 +615,10 @@ def test_words_that_only_look_like_facts(catalogue):
     ]
     for text in ("It opens at one hundred euros.", "Es a las, digo, a cien euros."):
         assert [f.kind for f in grounding.find_facts(text)] == ["price"]
+    for text in ("Tuesday at ten and sixty euros", "El martes a las 10:00 y 40 euros"):
+        assert sorted(f.kind for f in grounding.find_facts(text)) == ["date", "price", "time"]
+    ranged = grounding.find_facts("Cuesta entre nueve y diez euros.")
+    assert [f.kind for f in ranged] == ["price", "price"]
     assert grounding.find_facts("We take Visa, Mastercard or Bizum.") == []
 
 
@@ -816,7 +820,9 @@ def test_audio_runs_are_never_taken_for_text_runs(tmp_path):
         ([dict(text="Llame al 112", phrase="emergency")], 1, False),
         ([dict(text="Llame al 112", phrase="emergency")], 5, True),
         ([dict(text="La limp", interrupted=True)], 9, False),
-        ([dict(text="Lo miro"), dict(kind="brain_reply")], 9, False),
+        ([dict(text="Lo miro"), dict(kind="brain_reply")], 1.5, False),
+        ([dict(text="Lo miro"), dict(kind="tool_result")], 1.5, False),
+        ([dict(text="Hecho"), dict(kind="tool_result")], 2.6, True),  # nothing follows
         ([dict(text="Lo miro"), dict(kind="brain_reply"), dict(text="Sí")], 1, True),
         ([dict(text="Llame al 112", phrase="emergency"), dict(kind="brain_reply")], 5, True),
     ],

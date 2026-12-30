@@ -156,6 +156,11 @@ def find_prices(text: str) -> list[tuple[float, str, str]]:
         if amount := ending_at(i):
             value, start = amount
             if start and tokens[start - 1] in _RANGE_WORDS and (low := ending_at(start - 1)):
+                # "at ten and sixty euros" is a time and a price, not a range.
+                is_time = low[1] and tokens[low[1] - 1] in ("at", "la", "las", ":")
+            else:
+                low, is_time = None, False
+            if low and not is_time:
                 found.append((low[0], currency, " ".join(tokens[low[1] : i + 1])))
             found.append((value, currency, " ".join(tokens[start : i + 1])))
         elif token in "€$£" and i + 1 < len(tokens) and tokens[i + 1][0].isdigit():

@@ -76,6 +76,7 @@ BARGE_IN_AFTER_SECS = 0.8
 ANSWER_SECS = 30
 END_SECS = 20
 QUIET_SECS = 0.8
+HANDOFF_QUIET_SECS = 2.5  # speech, then a tool: the answer may still be coming
 PHRASE_ONLY_QUIET_SECS = 4.0  # a fixed phrase may be the whole answer, or lead one in
 # The benches' estimate per call assumes Haiku. This is its share per minute of call, to
 # scale for a dearer brain model.
@@ -125,16 +126,14 @@ def is_agent(e: dict) -> bool:
 
 def answered(rows: list[dict], quiet_secs: float) -> bool:
     """Whether these events hold a full answer, given how long the agent has been quiet."""
-    # "Let me check", said by the voice model before the brain replied, is not the answer.
-    replied = max((i for i, e in enumerate(rows) if e["kind"] == "brain_reply"), default=-1)
     # An answer cut short by the barge-in is not the one to wait for.
-    said = [
-        e
-        for i, e in enumerate(rows)
-        if is_agent(e) and not e.get("interrupted") and (e.get("phrase") or i > replied)
-    ]
-    if any(not e.get("phrase") for e in said):
-        return quiet_secs >= QUIET_SECS
+    said = [e for e in rows if is_agent(e) and not e.get("interrupted")]
+    if own := [e for e in said if not e.get("phrase")]:
+        # "Let me check" before a tool is not the answer, unless nothing follows it.
+        handed = any(
+            e["kind"] in ("brain_reply", "tool_result") for e in rows[rows.index(own[-1]) :]
+        )
+        return quiet_secs >= (HANDOFF_QUIET_SECS if handed else QUIET_SECS)
     # "One moment" is not an answer; the emergency instruction can be.
     whole = any(not e["phrase"].startswith(("hold", "recover")) for e in said)
     return whole and quiet_secs >= PHRASE_ONLY_QUIET_SECS
@@ -557,7 +556,8 @@ async def run_scenario(s: dict, run_dir: Path, caller: TextModel, budget: Meter,
             if not (new := set(run_dir.glob("*.jsonl")) - logs):
                 raise  # it failed before there was a call
             log = new.pop()
-            call = Call(log, log.with_suffix(".timing.json"), secs=time.monotonic() - began)
+            timing = config.RECORDINGS_DIR / f"{log.stem}.timing.json"
+            call = Call(log, timing, secs=time.monotonic() - began)
             call.error = error_detail("execution", exc)
         finally:
             if call is None:  # stopped by hand: the ledger still counts the call
