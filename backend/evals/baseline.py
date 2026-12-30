@@ -16,7 +16,10 @@ RUNS = Path(__file__).resolve().parents[2] / "data" / "evals"
 
 
 def latest_run(root: Path = RUNS) -> Path:
-    runs = sorted(root.glob("run-*/results.json"), key=lambda p: p.stat().st_mtime)
+    runs = sorted(
+        (p for p in root.glob("run-*/results.json") if p.is_file()),
+        key=lambda p: (p.stat().st_mtime_ns, p.parent.name),
+    )
     if not runs:
         raise ValueError(f"No finished run under {root}")
     return runs[-1]
@@ -25,11 +28,24 @@ def latest_run(root: Path = RUNS) -> Path:
 def problems(report: dict, scenario_ids: set[str]) -> list[str]:
     """Why a run cannot stand for the whole suite: errors and gaps would inflate its rates."""
     results = report["results"]
-    found = [f"{r['id']}: {r['error']['stage']} error" for r in results if "error" in r]
-    ids = {r["id"] for r in results}
-    if missing := sorted(scenario_ids - ids):
+    found = []
+    for r in results:
+        if "error" in r:
+            err = r["error"]
+            reason = f" ({err['reason']})" if err.get("reason") else ""
+            found.append(f"{r['id']}: {err['stage']} error{reason}")
+    seen: set[str] = set()
+    dupes: set[str] = set()
+    for r in results:
+        sid = r["id"]
+        if sid in seen:
+            dupes.add(sid)
+        seen.add(sid)
+    if dupes:
+        found.append(f"Duplicate scenarios: {', '.join(sorted(dupes))}")
+    if missing := sorted(scenario_ids - seen):
         found.append(f"Scenarios not run: {', '.join(missing)}")
-    if unknown := sorted(ids - scenario_ids):
+    if unknown := sorted(seen - scenario_ids):
         found.append(f"Unexpected scenarios: {', '.join(unknown)}")
     return found
 
@@ -52,7 +68,7 @@ def cell(stats: dict | None) -> str:
 
 
 def plain(text: str) -> str:
-    return text.replace("|", "\\|")
+    return " ".join(text.splitlines()).replace("|", "\\|")
 
 
 def baseline_table(baseline: dict) -> str:
@@ -84,7 +100,15 @@ def compare(baseline: dict, report: dict) -> tuple[str, bool]:
             issues.append(f"{name} dropped: {cell(old)} to {cell(new)}")
         lines.append(f"| {name} | {cell(old)} | {cell(new)} | {'dropped' if dropped else ''} |")
     verdict = [f"- {plain(issue)}" for issue in issues] or ["No check dropped."]
-    return "\n".join([*lines, "", *verdict]) + "\n", not issues
+    extra: list[str] = []
+    if issues and (failures := to_baseline(report)["failures"]):
+        extra = [
+            "",
+            "## Failures in this run",
+            "",
+            *(f"- `{f['id']}` {plain(f['check'])}: {plain(f['reason'])}" for f in failures),
+        ]
+    return "\n".join([*lines, "", *verdict, *extra]) + "\n", not issues
 
 
 def main(argv=None) -> int:
@@ -96,6 +120,8 @@ def main(argv=None) -> int:
     try:
         path = args.results or latest_run()
         report = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(report, dict):
+            raise ValueError(f"{path} must contain a JSON object")
         if args.command == "save":
             if found := problems(report, {s["id"] for s in load_scenarios()}):
                 raise ValueError("Not a full clean run. " + "; ".join(found))
@@ -107,8 +133,11 @@ def main(argv=None) -> int:
             return 0
         if not args.baseline.exists():
             raise ValueError(f"No baseline yet at {args.baseline}: save a full run first")
-        table, ok = compare(json.loads(args.baseline.read_text(encoding="utf-8")), report)
-    except (OSError, ValueError) as exc:
+        saved = json.loads(args.baseline.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError(f"{args.baseline} must contain a JSON object")
+        table, ok = compare(saved, report)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     print(table, end="")
