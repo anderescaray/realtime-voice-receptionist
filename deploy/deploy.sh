@@ -161,17 +161,7 @@ seed_or_preserve_db() {
 		return 0
 	fi
 
-	# Explicit reseed: stop live services first so SQLite WAL files are never unlinked underneath them.
-	if [[ "$SKIP_SYSTEMD" != "1" ]]; then
-		echo "==> Stopping clinic services before reseeding $db_path"
-		run_root systemctl stop clinic-call-server.service clinic-console-api.service || true
-	fi
-
-	echo "==> Purging expired public calls before reseed"
-	run_as_app "$APP_DIR/backend/.venv/bin/python" -m scripts.purge_expired
-
-	local active_links
-	active_links="$(
+	count_active_review_links() {
 		run_as_app "$APP_DIR/backend/.venv/bin/python" - "$db_path" <<'PY'
 import sqlite3, sys
 from datetime import UTC, datetime
@@ -183,8 +173,15 @@ try:
 finally:
     conn.close()
 PY
-	)"
+	}
 
+	echo "==> Purging expired public calls before reseed"
+	run_as_app env PYTHONPATH="$APP_DIR/backend" \
+		"$APP_DIR/backend/.venv/bin/python" -m scripts.purge_expired
+
+	# Check active links BEFORE stopping live services so a safety refusal causes zero downtime.
+	local active_links
+	active_links="$(count_active_review_links)"
 	if [[ "$active_links" -gt 0 && "$FORCE_RESEED" != "1" ]]; then
 		echo "ERROR: Refusing RESEED=1 while $active_links non-expired review_links exist." >&2
 		echo "       Rebuilding clinic.db would break active /r/<token> links and orphan public recordings (D10 / §11)." >&2
@@ -192,8 +189,24 @@ PY
 		exit 1
 	fi
 
-	if [[ "$active_links" -gt 0 && "$FORCE_RESEED" == "1" ]]; then
-		echo "==> FORCE_RESEED=1: removing public call files referenced by $active_links active review_links so none are orphaned"
+	# Stop live services before unlinking SQLite WAL files.
+	if [[ "$SKIP_SYSTEMD" != "1" ]]; then
+		echo "==> Stopping clinic services before reseeding $db_path"
+		run_root systemctl stop clinic-call-server.service clinic-console-api.service || true
+	fi
+
+	# Re-check after stop in case a public call started during the window above.
+	active_links="$(count_active_review_links)"
+	if [[ "$active_links" -gt 0 && "$FORCE_RESEED" != "1" ]]; then
+		if [[ "$SKIP_SYSTEMD" != "1" ]]; then
+			run_root systemctl start clinic-call-server.service clinic-console-api.service || true
+		fi
+		echo "ERROR: New public review link appeared before stop; services restarted and reseed aborted." >&2
+		exit 1
+	fi
+
+	if [[ "$FORCE_RESEED" == "1" ]]; then
+		echo "==> FORCE_RESEED=1: removing public call files referenced by review_links so none are orphaned"
 		run_as_app "$APP_DIR/backend/.venv/bin/python" - "$db_path" "$APP_DIR" <<'PY'
 import sqlite3, sys
 from pathlib import Path
@@ -328,6 +341,7 @@ main() {
 	validate_env_file "$ENV_FILE"
 
 	echo "==> Ensuring private data/recordings directories (0700) and readable app root (0755)"
+	run_as_app chmod 0755 "$APP_DIR" "$APP_DIR/frontend"
 	run_as_app mkdir -p "$APP_DIR/data/calls" "$APP_DIR/recordings"
 	run_as_app chmod 0700 "$APP_DIR/data" "$APP_DIR/data/calls" "$APP_DIR/recordings"
 

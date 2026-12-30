@@ -161,7 +161,11 @@ def test_deploy_script_syntax_and_required_steps():
     assert "uv --directory" in text and "sync --locked" in text
     assert "make -C" in text and 'seed "ANCHOR=$anchor"' in text
     assert "review_links" in text  # protects active public review links on redeploy/reseed
-    assert "systemctl stop clinic-call-server.service clinic-console-api.service" in text
+    assert 'PYTHONPATH="$APP_DIR/backend"' in text
+    assert text.index("count_active_review_links") < text.index(
+        "systemctl stop clinic-call-server.service clinic-console-api.service"
+    )
+    assert 'chmod 0755 "$APP_DIR" "$APP_DIR/frontend"' in text
     non_comments = "\n".join(
         line for line in text.splitlines() if not line.lstrip().startswith("#")
     )
