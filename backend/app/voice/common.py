@@ -19,6 +19,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from app import tools
 from app.brain import Brain, unavailable
+from app.recorder import CallRecorder
 from app.session import CallSession
 from app.voice.control import CallControl
 from app.voice.transcripts import Transcripts
@@ -239,10 +240,15 @@ async def run_pipeline(
     params.enable_usage_metrics = True
     transcripts = Transcripts(session)
     transcripts.on_caller = control.caller_said
+    recorder = CallRecorder(
+        session,
+        input_transport=transport.input(),
+        output_transport=transport.output(),
+    )
     worker = PipelineWorker(
         pipeline,
         params=params,
-        observers=[latency_observer(session), usage, transcripts, control],
+        observers=[latency_observer(session), usage, transcripts, control, recorder],
         enable_rtvi=False,
     )
 
@@ -285,3 +291,8 @@ async def run_pipeline(
         finally:
             # The server finishes the session and closes its database on return.
             await asyncio.gather(*session.brain_tasks, return_exceptions=True)
+            if greeted or recorder.has_audio:
+                try:
+                    await recorder.save_async()
+                except Exception:
+                    logger.exception(f"call {session.call_id}: failed to save recording")

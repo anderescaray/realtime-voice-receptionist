@@ -43,6 +43,9 @@ OPENAI_VOICE = os.getenv("OPENAI_VOICE", "marin")
 # One JSONL file per call.
 CALLS_DIR = Path(os.getenv("CALLS_DIR", str(ROOT / "data" / "calls")))
 
+# Stereo WAV and timing JSON per call (contracts §9.1).
+RECORDINGS_DIR = Path(os.getenv("RECORDINGS_DIR", str(ROOT / "recordings")))
+
 # The seeded clinic database, rebuilt by `make seed`.
 CLINIC_DB = Path(os.getenv("CLINIC_DB", str(ROOT / "data" / "clinic.db")))
 
