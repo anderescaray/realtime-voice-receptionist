@@ -88,6 +88,8 @@ async def test_none(monkeypatch, tmp_path):
 )
 async def test_voice_config(monkeypatch, tmp_path, layer, setting, factory, prefix):
     module = voice.load(layer)
+    monkeypatch.setattr(config, "CASCADE_TTS", "kokoro")
+    monkeypatch.setattr(config, "CLIPS_VOICE_SET", "")
     monkeypatch.setattr(config, setting, "TestVoice")
     # Stop at the first provider constructor, before any model or audio is loaded.
     monkeypatch.setattr(module, factory, Mock(side_effect=RuntimeError("offline")))

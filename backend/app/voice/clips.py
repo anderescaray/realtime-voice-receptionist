@@ -19,11 +19,18 @@ def active_set(voice):
     return (
         config.CLIPS_VOICE_SET
         or {
-            "cascade": f"kokoro-{config.KOKORO_VOICE}",
+            "cascade": cascade_set(),
             "gemini": f"gemini-{config.GEMINI_VOICE}",
             "openai": f"openai-{config.OPENAI_VOICE}",
         }[voice].lower()
     )
+
+
+def cascade_set():
+    """The cascade speaks with its TTS voice, so its clips come from the same voice."""
+    if config.CASCADE_TTS == "elevenlabs":
+        return f"elevenlabs-{config.ELEVENLABS_VOICE_ID}"
+    return f"kokoro-{config.KOKORO_VOICE}"
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,16 @@ def load(voice_set):
     manifest = json.loads((directory / "manifest.json").read_text())
     if manifest["voice_set"] != voice_set:
         raise ValueError(f"Wrong voice set for {voice_set}")
+    if (
+        voice_set.startswith("elevenlabs-")
+        and not config.CLIPS_VOICE_SET
+        and voice_set == f"elevenlabs-{config.ELEVENLABS_VOICE_ID}".lower()
+        and manifest.get("voice") != config.ELEVENLABS_VOICE_ID
+    ):
+        raise ValueError(
+            f"Clips for {voice_set} belong to voice {manifest.get('voice')!r}, "
+            f"not {config.ELEVENLABS_VOICE_ID!r}"
+        )
     clips = {}
     for phrase, texts in PHRASES.items():
         for lang in texts:

@@ -77,6 +77,24 @@ EXPECTED_USD_PER_CALL = {
     "gemini": 0.05,
     "openai": 0.05 * 1.5,  # gpt-live-1 at $0.05/min
 }
+# Agent speech in one scripted call, for hosted TTS priced per character (B2).
+EXPECTED_TTS_CHARS_PER_CALL = 1500
+
+
+def expected_usd(health: dict) -> float:
+    """What the next call may cost: the layer's estimate plus hosted speech, if any."""
+    usd = EXPECTED_USD_PER_CALL.get(health["voice"], 0.0)
+    row = health.get("tts_model")
+    if row is None and health.get("tts") == "elevenlabs":
+        row = f"elevenlabs-{config.ELEVENLABS_MODEL}"
+    if row and row != "kokoro-local":
+        if row not in call_costs.TTS_PER_MCHAR:
+            raise ValueError(
+                f"No TTS price configured for {row!r}; add it to scripts/call_costs.py "
+                "before running with --max-usd"
+            )
+        usd += EXPECTED_TTS_CHARS_PER_CALL * call_costs.TTS_PER_MCHAR[row] / 1e6
+    return usd
 
 
 class Tape:
@@ -357,8 +375,9 @@ async def main() -> None:
     parser.add_argument("--max-usd", type=float, default=0.40)
     args = parser.parse_args()
 
-    voice_layer = (await asyncio.to_thread(get, args.port, "/health"))["voice"]
-    expected = EXPECTED_USD_PER_CALL.get(voice_layer, 0.0)
+    health = await asyncio.to_thread(get, args.port, "/health")
+    voice_layer = health["voice"]
+    expected = expected_usd(health)
     lines = voice_lines()
     spent, done, all_latencies = 0.0, [], []
     for i in range(args.calls):
@@ -371,7 +390,14 @@ async def main() -> None:
         call_id, latencies, wav = await one_call(args.port, voice_layer, pcms)
         await asyncio.sleep(3)  # let the server close the call's log
         r = call_costs.report(Path(config.CALLS_DIR) / f"{call_id}.jsonl")
-        spent += r.usd
+        if r.unpriced:
+            print(
+                f"  warning: unpriced usage ({', '.join(sorted(r.unpriced))}); "
+                "using estimate for --max-usd"
+            )
+            spent += max(r.usd, expected)
+        else:
+            spent += r.usd
         done.append(call_id)
         all_latencies.extend(latencies)
         call_line = summarise(latencies).format("heard")

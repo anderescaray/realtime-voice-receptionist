@@ -140,13 +140,17 @@ class UsageLogger(BaseObserver):
 
     `service` names the bucket scripts/call_costs.py prices them in: "llm" for the
     cascade's text model, "s2s" for a speech-to-speech model (tokens split by modality).
+    `tts_model` names the price row for synthesised characters (cascade only).
     """
 
-    def __init__(self, session: CallSession, *, service: str, model: str):
+    def __init__(
+        self, session: CallSession, *, service: str, model: str, tts_model: str = "kokoro-local"
+    ):
         super().__init__()
         self._session = session
         self._service = service
         self._model = model
+        self._tts_model = tts_model
 
     async def on_push_frame(self, data: FramePushed):
         if not data.first_push or not isinstance(data.frame, MetricsFrame):
@@ -170,7 +174,7 @@ class UsageLogger(BaseObserver):
                 )
             elif isinstance(item, TTSUsageMetricsData):
                 self._session.log(
-                    "usage", service="tts", model="kokoro-local", characters=item.value
+                    "usage", service="tts", model=self._tts_model, characters=item.value
                 )
 
 

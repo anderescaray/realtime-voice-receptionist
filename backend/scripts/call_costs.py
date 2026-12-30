@@ -48,8 +48,15 @@ S2S_PER_MIN = {
     "gpt-live-1": 0.05,
 }
 
-# Kokoro runs on our own machine: no per-call charge.
-TTS_PER_MCHAR = {"kokoro-local": 0.0}
+# Synthesised characters, US$ per million. Kokoro runs on our own machine: no per-call
+# charge. ElevenLabs Flash/Turbo: API list price per 1K characters, 2026-12-25 ($0.04).
+# On a subscription the plan's monthly credits cover it until they run out, so this is
+# what a call costs once the plan is used up, or on a pay-as-you-go API account.
+TTS_PER_MCHAR_AS_OF = "2026-12-25"
+TTS_PER_MCHAR = {
+    "kokoro-local": 0.0,
+    "elevenlabs-eleven_flash_v2_5": 40.0,
+}
 
 
 # Server stages, in pipeline order, as the latency breakdown names them.
@@ -59,7 +66,7 @@ STAGES = [
     ("turn_detection", "turn decision"),
     ("llm_inference", "Claude to first text"),
     ("sentence_aggregation", "first sentence complete"),
-    ("speech_synthesis", "Kokoro first audio"),
+    ("speech_synthesis", "TTS first audio"),
     ("output_transport", "output transport"),
     ("pipeline", "pipeline hops"),
 ]
@@ -84,6 +91,7 @@ class CallReport:
     voice: str = "?"
     stt: str = ""
     s2s: str = ""
+    tts: str = ""
     secs: float = 0.0
     stt_usd: float = 0.0
     llm_usd: float = 0.0
@@ -115,7 +123,11 @@ class CallReport:
     @property
     def label(self) -> str:
         model = self.stt or self.s2s
-        return f"{self.voice}:{model}" if model else self.voice
+        label = f"{self.voice}:{model}" if model else self.voice
+        if self.voice == "cascade":
+            # Calls logged before B2 have no `tts`: they all spoke with Kokoro.
+            label += f"+{(self.tts or 'kokoro').split(':')[0]}"
+        return label
 
 
 def stt_rate(model: str, language: str) -> float | None:
@@ -160,6 +172,7 @@ def report(path: Path) -> CallReport:
             r.voice = e.get("voice", "?")
             r.stt = e.get("stt", "")
             r.s2s = e.get("s2s", "")
+            r.tts = e.get("tts", "")
             stt_language = e.get("stt_language", stt_language)
         elif kind == "call_ended":
             r.secs = e["duration_secs"]
@@ -318,11 +331,27 @@ def group_table(reports: list[CallReport]) -> list[str]:
         ("speech-to-speech $/min", per_min("s2s_usd")),
         (
             "**total $/min**",
-            lambda rs: f"**{sum(r.usd for r in rs) / (sum(r.secs for r in rs) / 60):.4f}**",
+            lambda rs: (
+                f"**{sum(r.usd for r in rs) / (sum(r.secs for r in rs) / 60):.4f}**"
+                + (" *" if any(r.unpriced for r in rs) else "")
+            ),
         ),
-        ("total spent $", lambda rs: f"{sum(r.usd for r in rs):.4f}"),
+        (
+            "total spent $",
+            lambda rs: (
+                f"{sum(r.usd for r in rs):.4f}" + (" *" if any(r.unpriced for r in rs) else "")
+            ),
+        ),
     ]:
         rows.append(f"| {title} | " + " | ".join(fn(groups[n]) for n in names) + " |")
+    unpriced_groups = [
+        (name, sorted({u for r in groups[name] for u in r.unpriced}))
+        for name in names
+        if any(r.unpriced for r in groups[name])
+    ]
+    if unpriced_groups:
+        details = "; ".join(f"{name}: {', '.join(models)}" for name, models in unpriced_groups)
+        rows.append(f"* incomplete total (unpriced: {details})")
     rows.append("")
     for name in names:
         hs = summarise(t for r in groups[name] for t in r.heard_turns)
@@ -339,14 +368,15 @@ def main(argv: list[str]) -> None:
         print("no finished calls")
         return
     print(
-        f"Prices as of {PRICES_AS_OF} (per-minute speech-to-speech: {S2S_PER_MIN_AS_OF}), "
+        f"Prices as of {PRICES_AS_OF} (per-minute speech-to-speech: {S2S_PER_MIN_AS_OF}; "
+        f"hosted TTS: {TTS_PER_MCHAR_AS_OF}), "
         "at paid-tier rates (calls on a free tier were not billed).\n"
     )
-    print(f"{'call':12} {'setup':28} {'secs':>5} {'heard (§13)':<52} {'$':>7} {'$/min':>7}")
+    print(f"{'call':12} {'setup':38} {'secs':>5} {'heard (§13)':<52} {'$':>7} {'$/min':>7}")
     for r in reports:
         short = r.heard_summary.format("heard").removeprefix("heard: ")
         print(
-            f"{r.call_id:12} {r.label:28} {r.secs:5.0f} {short:<52} "
+            f"{r.call_id:12} {r.label:38} {r.secs:5.0f} {short:<52} "
             f"{r.usd:7.4f} {r.usd_per_min:7.4f}"
             + (f"  unpriced: {', '.join(sorted(r.unpriced))}" if r.unpriced else "")
         )
