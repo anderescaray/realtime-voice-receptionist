@@ -45,6 +45,7 @@ class AnthropicModel:
         return usage
 
     async def send(self, messages: list[dict[str, str]]) -> str:
+        self.last_usage = None
         system = messages[0]["content"]
         options = {}
         if self.structured_grades:
@@ -62,8 +63,6 @@ class AnthropicModel:
                 "cache_read_tokens": getattr(usage, "cache_read_input_tokens", 0) or 0,
                 "cache_write_tokens": getattr(usage, "cache_creation_input_tokens", 0) or 0,
             }
-        else:
-            self.last_usage = None
         text = "".join(block.text for block in reply.content if block.type == "text")
         if self.structured_grades:
             return json.dumps(json.loads(text)["grades"])

@@ -287,3 +287,166 @@ def test_default_calls_dir_empty_prints_no_finished_calls(tmp_path, monkeypatch,
     monkeypatch.setattr(config, "CALLS_DIR", tmp_path / "empty")
     call_costs.main([])
     assert "no finished calls" in capsys.readouterr().out
+
+
+# --- Round 1 review regression tests ----------------------------------------
+
+
+def test_malformed_jsonl_and_null_usage_fields_do_not_crash(tmp_path):
+    path = tmp_path / "partial000001.jsonl"
+    raw_lines = [
+        json.dumps(
+            {
+                "t": 0.0,
+                "kind": "voice_config",
+                "voice": "cascade",
+                "stt": "nova-3",
+                "stt_language": "multi",
+            }
+        ),
+        "not valid json at all",
+        "123",
+        '{"t": 0.1}',  # missing kind
+        json.dumps(
+            {
+                "t": 1.0,
+                "kind": "usage",
+                "service": "brain",
+                "model": "claude-haiku-5-5",
+                "input_tokens": 100_000,
+                "output_tokens": 10_000,
+                "cache_read_tokens": None,
+                "cache_write_tokens": None,
+            }
+        ),
+        json.dumps(
+            {
+                "t": 2.0,
+                "kind": "usage",
+                "service": "stt",
+                "model": "nova-3",
+                "language": None,
+                "seconds": None,
+                "minutes": 1.0,
+            }
+        ),
+        json.dumps({"t": 3.0, "kind": "usage", "service": "s2s"}),  # partial s2s
+        json.dumps(
+            {
+                "t": 4.0,
+                "kind": "usage",
+                "service": "tts",
+                "model": "kokoro-local",
+                "characters": None,
+            }
+        ),
+        json.dumps({"t": 5.0, "kind": "audio_metrics", "answered_turns": 2, "overlapped_turns": 0}),
+        json.dumps({"t": 60.0, "kind": "call_ended", "duration_secs": 60.0}),
+        '{"t": 60.1, "kind": "truncated_trailing',  # half-written line
+    ]
+    path.write_text("\n".join(raw_lines), encoding="utf-8")
+
+    r = call_costs.report(path)
+    assert r.finished
+    assert r.llm_usd == pytest.approx((100_000 * 0.10 + 10_000 * 0.50) / 1e6)
+    # language=None fell back to stt_language="multi" -> nova-3:multi ($0.0092/min).
+    assert r.stt_usd == pytest.approx(0.0092)
+    # Missing unanswered_turns must render as "unanswered unknown", never "0 unanswered".
+    table = "\n".join(call_costs.group_table([r]))
+    assert "unanswered unknown" in table
+
+
+def test_missing_path_fails_cleanly_and_duplicate_paths_deduplicate(tmp_path, capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        call_costs.main([str(tmp_path / "does_not_exist.jsonl")])
+    assert excinfo.value.code == 2
+    assert "path not found" in capsys.readouterr().err
+
+    p = write_jsonl(
+        tmp_path / "dup000000001.jsonl",
+        [
+            {"t": 0.0, "kind": "call_started", "schema": 1, "channel": "eval", "voice": "none"},
+            {
+                "t": 0.1,
+                "kind": "usage",
+                "service": "brain",
+                "model": "claude-haiku-5-5",
+                "input_tokens": 100_000,
+                "output_tokens": 0,
+            },
+            {"t": 0.2, "kind": "call_ended", "duration_secs": 0.2},
+        ],
+    )
+    # Passing both the directory and the file via a non-normalized relative segment counts once.
+    non_norm = tmp_path / "." / p.name
+    call_costs.main(["--json", str(tmp_path), str(non_norm)])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["calls_count"] == 1
+    assert payload["pricing_note"] == call_costs.PRICING_NOTE
+
+
+def test_eval_group_table_labels_and_unpriced_markdown_bold(tmp_path, capsys):
+    p = write_jsonl(
+        tmp_path / "ev0000000001.jsonl",
+        [
+            {"t": 0.0, "kind": "call_started", "schema": 1, "channel": "eval", "voice": "none"},
+            {
+                "t": 0.1,
+                "kind": "usage",
+                "service": "brain",
+                "model": "unknown-agent-x",
+                "input_tokens": 1000,
+                "output_tokens": 100,
+            },
+            {
+                "t": 0.2,
+                "kind": "usage",
+                "service": "eval_caller",
+                "model": "unknown-caller-y",
+                "input_tokens": 1000,
+                "output_tokens": 100,
+            },
+            {"t": 0.5, "kind": "call_ended", "duration_secs": 0.5},
+        ],
+    )
+    call_costs.main([str(p)])
+    out = capsys.readouterr().out
+    assert "agent $" in out
+    assert "| agent spent $ |" in out
+    assert "| eval caller spent $ |" in out
+    assert "| total spent $ (agent + eval) |" in out
+    # Markdown bold must close before the unpriced asterisk (`**0.0000** *`, never `**0.0000 ***`).
+    assert "**0.0000** *" in out
+    assert "***" not in out
+
+
+async def test_eval_caller_usage_logged_and_cleared_even_when_next_turn_raises(tmp_path):
+    scenario = next(s for s in load_scenarios() if s["id"] == "info-es-01")
+    db = tmp_path / "clinic.db"
+    seed_database(db, scenario)
+
+    client = AsyncMock()
+    client.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="{not valid json")],
+        usage=SimpleNamespace(
+            input_tokens=400,
+            output_tokens=20,
+            cache_read_input_tokens=0,
+            cache_creation_input_tokens=0,
+        ),
+    )
+    caller_model = AnthropicModel(client, "claude-haiku-5-5")
+
+    with pytest.raises(json.JSONDecodeError):
+        await simulate(scenario, db, tmp_path, caller_model, lambda _: None)
+
+    # Usage was still logged to the failed scenario's JSONL log AND cleared from caller_model!
+    assert caller_model.last_usage is None
+    log_files = list(tmp_path.glob("*.jsonl"))
+    assert len(log_files) == 1
+    log_events = events(log_files[0])
+    caller_usages = [
+        e for e in log_events if e["kind"] == "usage" and e.get("service") == "eval_caller"
+    ]
+    assert len(caller_usages) == 1
+    assert caller_usages[0]["input_tokens"] == 400
