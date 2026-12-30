@@ -781,13 +781,28 @@ def test_week_closures_and_partial_absences(
     with sqlite3.connect(dirs[2]) as conn:
         conn.execute(
             "INSERT INTO absences VALUES "
+            "('prac-elena', '2026-12-22', '2026-12-22', 'training', '14:00', '16:00')"
+        )
+        conn.execute(
+            "INSERT INTO absences VALUES "
             "('prac-elena', '2026-12-22', '2026-12-22', 'training', '09:00', '11:00')"
         )
+        # Spans across the previous Sunday into Monday of this week.
+        conn.execute(
+            "INSERT INTO absences VALUES "
+            "('prac-sofia', '2026-12-19', '2026-12-21', 'annual_leave', NULL, NULL)"
+        )
     week = client.get("/api/appointments/week", params={"date": "2026-12-21"}).json()
+    assert len(week["days"]) == 7
+    assert week["timezone"] == "Europe/Madrid"
     assert {d["date"]: d["closure"] for d in week["days"] if d["closure"]} == {
         "2026-12-24": "Nochebuena"
     }
-    assert week["absences"][0]["start_local"] == "09:00"
+    assert [(a["practitioner_id"], a["start_local"]) for a in week["absences"]] == [
+        ("prac-sofia", None),
+        ("prac-elena", "09:00"),
+        ("prac-elena", "14:00"),
+    ]
     assert week["appointments"] == []
 
 
@@ -795,6 +810,7 @@ def test_week_default_and_errors(client: TestClient, dirs: tuple[Path, Path, Pat
     assert client.get("/api/appointments/week").status_code == 503
     fx.make_db(dirs[2])
     week = client.get("/api/appointments/week").json()
+    assert len(week["days"]) == 7
     assert week["today"] in [d["date"] for d in week["days"]]
     for bad in ("not-a-date", "", "0001-01-01", "9999-12-31"):
         assert client.get("/api/appointments/week", params={"date": bad}).status_code == 422

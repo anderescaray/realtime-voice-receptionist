@@ -46,11 +46,19 @@ function AppointmentItem({ appointment, lang }: { appointment: Appointment; lang
       <span className="appointment__time">
         {clinicTime(appointment.start_local)}–{clinicTime(appointment.end_local)}
       </span>
-      {byAgent ? <span className="appointment__tag">{t(lang, "calendarAgent")}</span> : null}
+      {byAgent ? (
+        <>
+          {" "}
+          <span className="appointment__tag">{t(lang, "calendarAgent")}</span>
+        </>
+      ) : null}
       {appointment.same_day_urgent ? (
-        <span className="appointment__tag appointment__tag--urgent">
-          {t(lang, "calendarUrgent")}
-        </span>
+        <>
+          {" "}
+          <span className="appointment__tag appointment__tag--urgent">
+            {t(lang, "calendarUrgent")}
+          </span>
+        </>
       ) : null}
       <span className="appointment__patient">{appointment.patient_name}</span>
       <span className="appointment__treatment">
@@ -112,9 +120,9 @@ function WeekTable({ week, practitioner, lang }: { week: Week; practitioner: str
                           a.start_date <= day.date &&
                           a.end_date >= day.date,
                       )
-                      .map((a) => (
+                      .map((a, index) => (
                         <AbsenceNote
-                          key={`${a.start_date}-${a.start_local}`}
+                          key={`${a.start_date}-${a.end_date}-${a.start_local}-${a.end_local}-${index}`}
                           absence={a}
                           lang={lang}
                         />
@@ -163,6 +171,9 @@ export function Calendar({ lang }: CalendarProps) {
     return () => abort.abort();
   }, [request]);
 
+  const activePractitioner = week?.practitioners.some((p) => p.practitioner_id === practitioner)
+    ? practitioner
+    : "";
   const first = week?.days[0]?.date;
   const last = week?.days.at(-1)?.date;
   const long = { day: "numeric", month: "long", year: "numeric" } as const;
@@ -170,7 +181,7 @@ export function Calendar({ lang }: CalendarProps) {
     (a) =>
       a.status === "booked" &&
       a.created_by_call !== null &&
-      (practitioner === "" || a.practitioner_id === practitioner),
+      (activePractitioner === "" || a.practitioner_id === activePractitioner),
   ).length;
 
   return (
@@ -198,7 +209,7 @@ export function Calendar({ lang }: CalendarProps) {
         </button>
         <label className="calendar__filter">
           {t(lang, "calendarPractitioner")}
-          <select value={practitioner} onChange={(e) => setPractitioner(e.target.value)}>
+          <select value={activePractitioner} onChange={(e) => setPractitioner(e.target.value)}>
             <option value="">{t(lang, "calendarAll")}</option>
             {week?.practitioners.map((p) => (
               <option key={p.practitioner_id} value={p.practitioner_id}>
@@ -222,7 +233,7 @@ export function Calendar({ lang }: CalendarProps) {
           {t(lang, "calendarError")}
         </p>
       ) : null}
-      {week ? <WeekTable week={week} practitioner={practitioner} lang={lang} /> : null}
+      {week ? <WeekTable week={week} practitioner={activePractitioner} lang={lang} /> : null}
     </main>
   );
 }

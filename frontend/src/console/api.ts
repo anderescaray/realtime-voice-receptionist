@@ -1,7 +1,8 @@
 /** Read-only client for the private console API (backend/app/console_api.py). */
 
-const CONSOLE_API =
-  (import.meta.env.VITE_CONSOLE_API as string | undefined) ?? "http://127.0.0.1:7861";
+const CONSOLE_API = (
+  (import.meta.env.VITE_CONSOLE_API as string | undefined) || "http://127.0.0.1:7861"
+).replace(/\/$/, "");
 
 export type Appointment = {
   appointment_id: string;

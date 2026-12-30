@@ -125,15 +125,97 @@ describe("Calendar", () => {
 
   it("moves between weeks", async () => {
     const user = userEvent.setup();
+    const nextWeek: Week = {
+      ...WEEK,
+      days: [28, 29, 30, 31, 1, 2, 3].map((n, i) => ({
+        date: i < 4 ? `2026-12-${n}` : `2027-01-0${n}`,
+        closure: null,
+      })),
+      appointments: [
+        appointment({
+          appointment_id: "a-next",
+          patient_name: "Marta Sol",
+          start_local: "2026-12-28T10:00:00+01:00",
+          end_local: "2026-12-28T10:30:00+01:00",
+        }),
+      ],
+    };
+    fetchMock
+      .mockResolvedValueOnce(Response.json(WEEK))
+      .mockResolvedValueOnce(Response.json(nextWeek))
+      .mockResolvedValue(Response.json(WEEK));
+
     render(<Calendar lang="en" />);
     await screen.findByText("Luis Marín");
     await user.click(screen.getByRole("button", { name: "Next week" }));
     await waitFor(() => expect(lastUrl()).toMatch(/week\?date=2026-12-28$/));
-    await screen.findByText("Luis Marín");
+    expect(await screen.findByText("Marta Sol")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Previous week" }));
-    await waitFor(() => expect(lastUrl()).toMatch(/week\?date=2026-12-14$/));
+    await waitFor(() => expect(lastUrl()).toMatch(/week\?date=2026-12-21$/));
+    await screen.findByText("Luis Marín");
     await user.click(screen.getByRole("button", { name: "This week" }));
     await waitFor(() => expect(lastUrl()).toMatch(/week$/));
+  });
+
+  it("renders whole-day absences, spaces between tags, and switches treatment names by language", async () => {
+    const wholeDay: Week = {
+      ...WEEK,
+      absences: [
+        {
+          practitioner_id: "one",
+          start_date: "2026-12-24",
+          end_date: "2026-12-24",
+          reason: "annual_leave",
+          start_local: null,
+          end_local: null,
+        },
+      ],
+    };
+    fetchMock.mockImplementation(async () => Response.json(wholeDay));
+
+    const { rerender } = render(<Calendar lang="es" />);
+    expect(await screen.findByText("Vacaciones")).toBeInTheDocument();
+    expect(screen.getAllByText("Limpieza").length).toBeGreaterThan(0);
+    const urgentItem = screen.getByText("Inés Vega").closest("li");
+    expect(urgentItem).toHaveTextContent("16:00–16:30 Agente Urgente");
+
+    rerender(<Calendar lang="en" />);
+    expect(screen.getByText("Annual leave")).toBeInTheDocument();
+    expect(screen.getAllByText("Cleaning").length).toBeGreaterThan(0);
+  });
+
+  it("ignores a stale response after a newer week is requested", async () => {
+    const user = userEvent.setup();
+    let resolveFirst!: (r: Response) => void;
+    fetchMock
+      .mockResolvedValueOnce(Response.json(WEEK))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          ...WEEK,
+          appointments: [appointment({ appointment_id: "fresh", patient_name: "Ana Nueva" })],
+        }),
+      );
+
+    render(<Calendar lang="en" />);
+    await screen.findByText("Luis Marín");
+    await user.click(screen.getByRole("button", { name: "Next week" }));
+    await user.click(screen.getByRole("button", { name: "This week" }));
+    expect(await screen.findByText("Ana Nueva")).toBeInTheDocument();
+
+    resolveFirst(
+      Response.json({
+        ...WEEK,
+        appointments: [appointment({ appointment_id: "stale", patient_name: "Stale Caller" })],
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText("Stale Caller")).not.toBeInTheDocument());
+    expect(screen.getByText("Ana Nueva")).toBeInTheDocument();
   });
 
   it("says when the API is down, and can try again", async () => {

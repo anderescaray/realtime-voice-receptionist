@@ -735,7 +735,7 @@ def create_app(
                 for r in conn.execute(
                     "SELECT practitioner_id, start_date, end_date, reason, start_local, end_local "
                     "FROM absences WHERE start_date <= ? AND end_date >= ? "
-                    "ORDER BY start_date, practitioner_id",
+                    "ORDER BY start_date, practitioner_id, start_local",
                     (dates[-1], dates[0]),
                 )
             ]

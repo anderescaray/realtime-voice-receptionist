@@ -32,7 +32,11 @@ export function App() {
   const route = useHashRoute();
 
   return (
-    <div className={route === "calendar" ? "app-shell app-shell--wide" : "app-shell"}>
+    <div
+      className={
+        import.meta.env.DEV && route === "calendar" ? "app-shell app-shell--wide" : "app-shell"
+      }
+    >
       <header className="site-header">
         <div className="site-header__brand">
           <span className="site-header__name">{t(lang, "productName")}</span>
