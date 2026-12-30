@@ -742,6 +742,7 @@ async def test_pipeline_fatal_error_frame_plays_technical_close_without_deadlock
 ):
     """Verify real PipelineWorker + on_pipeline_error plays technical_close cleanly."""
     monkeypatch.setattr(config, "CLIPS_VOICE_SET", "kokoro-ef_dora")
+    monkeypatch.setattr(config, "RECORDINGS_DIR", tmp_path / "recordings")
     monkeypatch.setattr(control, "JITTER_TAIL_SECS", 0.0)
     monkeypatch.setattr(control, "DRAIN_SPEECH_SECS", 0.1)
 
@@ -974,6 +975,7 @@ async def test_disconnect_suppresses_teardown_provider_error_and_startup_error_d
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(config, "CLIPS_VOICE_SET", "kokoro-ef_dora")
+    monkeypatch.setattr(config, "RECORDINGS_DIR", tmp_path / "recordings")
     monkeypatch.setattr(control, "JITTER_TAIL_SECS", 0.0)
     monkeypatch.setattr(control, "DRAIN_SPEECH_SECS", 5.0)  # would fail timeout if settle ran!
 
