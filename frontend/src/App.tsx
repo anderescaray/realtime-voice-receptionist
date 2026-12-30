@@ -1,3 +1,4 @@
+import {PublicReview} from "./PublicReview";
 import { Calls } from "./console/Calls";
 import { useHashRoute } from "./hooks/useHashRoute";
 import { useLang } from "./hooks/useLang";
@@ -49,6 +50,8 @@ function LangSwitch({
 export function App() {
   const [lang, setLang] = useLang();
   const route = useHashRoute();
+  const path=window.location.pathname;
+  if(/^\/r\/[a-zA-Z0-9_-]{43}$/.test(path)) return <div className="app-shell"><LangSwitch lang={lang} onChange={setLang}/><PublicReview lang={lang} path={path}/></div>;
 
   return (
     <div

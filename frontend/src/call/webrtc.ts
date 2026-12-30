@@ -6,13 +6,7 @@ export type WebRtcDeps = {
   fetch: typeof fetch;
 };
 
-export type CallPhase =
-  | "idle"
-  | "requesting-mic"
-  | "connecting"
-  | "live"
-  | "ended"
-  | "error";
+export type CallPhase = "idle" | "requesting-mic" | "connecting" | "live" | "ended" | "error";
 
 export type StartCallOptions = {
   language: LangCode;
@@ -20,6 +14,7 @@ export type StartCallOptions = {
   deps: WebRtcDeps;
   onPhase: (phase: CallPhase, detail?: string) => void;
   /** Fired as soon as the session object exists so the UI can hang up while connecting. */
+  onReceipt?: (receipt: string) => void;
   onHandle?: (handle: VoiceCallHandle) => void;
   onRemoteStream?: (stream: MediaStream) => void;
 };
@@ -218,7 +213,13 @@ export async function startVoiceCall(options: StartCallOptions): Promise<VoiceCa
       return publicHandle;
     }
 
-    const answer = (await res.json()) as { sdp: string; type: RTCSdpType; pc_id?: string };
+    const answer = (await res.json()) as {
+      sdp: string;
+      type: RTCSdpType;
+      pc_id?: string;
+      receipt?: string;
+    };
+    if (!closed && answer.receipt) options.onReceipt?.(answer.receipt);
     if (closed) return publicHandle;
 
     await pc.setRemoteDescription({ sdp: answer.sdp, type: answer.type });
@@ -231,10 +232,7 @@ export async function startVoiceCall(options: StartCallOptions): Promise<VoiceCa
   }
 }
 
-export function levelsFromStream(
-  audioCtx: AudioContext,
-  stream: MediaStream,
-): () => number {
+export function levelsFromStream(audioCtx: AudioContext, stream: MediaStream): () => number {
   const node = audioCtx.createAnalyser();
   node.fftSize = 1024;
   const source = audioCtx.createMediaStreamSource(stream);

@@ -86,7 +86,10 @@ describe("CallPanel", () => {
         close = vi.fn();
       },
     );
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ sdp: "a", type: "answer" })));
+    const path = "/r/" + "a".repeat(43);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/review-link"
+      ? Response.json({ path })
+      : Response.json({ sdp: "a", type: "answer", receipt: "once" })));
     vi.stubGlobal(
       "AudioContext",
       class {
@@ -105,6 +108,9 @@ describe("CallPanel", () => {
 
     await user.click(button);
     expect(getUserMedia).toHaveBeenCalledTimes(1);
+    await user.click(button);
+    expect(await screen.findByText("Revisar esta llamada")).toHaveAttribute("href", path);
+    vi.unstubAllGlobals();
   });
 
   it("renders legal notice with retention days in both languages", () => {

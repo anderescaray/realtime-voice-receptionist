@@ -11,6 +11,8 @@ Routes:
 """
 
 import asyncio
+import logging
+import secrets
 import time
 from collections.abc import Coroutine
 from contextlib import asynccontextmanager
@@ -31,9 +33,10 @@ from pipecat.transports.smallwebrtc.request_handler import (
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pydantic import BaseModel
 
-from app import admission, config, steady_clock, voice
+from app import admission, config, reviews, steady_clock, voice
 from app.session import CallSession
 from app.voice.control import longest_close
+from scripts.purge_expired import purge
 
 STATIC = Path(__file__).parent / "static"
 
@@ -52,6 +55,7 @@ TASKS: set[asyncio.Task] = set()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     voice.load(config.VOICE)
+    await asyncio.to_thread(purge)
     if config.CALLS_PER_VISITOR_PER_DAY < 0:
         raise RuntimeError("CALLS_PER_VISITOR_PER_DAY cannot be negative")
     if config.CALLS_PER_VISITOR_PER_DAY == 0:
@@ -79,7 +83,28 @@ async def lifespan(app: FastAPI):
     await webrtc.close()
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(lifespan=lifespan, redirect_slashes=False)
+app.include_router(reviews.router)
+if (reviews.DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=reviews.DIST / "assets"))
+
+# Uvicorn's access log normally includes the full path, including bearer secrets.
+logging.getLogger("uvicorn.access").addFilter(lambda record: "/r/" not in record.getMessage())
+
+# The offer carries an independent, single-use pickup secret. Never use a peer
+# ID or call ID for this. A local hang-up may precede server-side finalization.
+ready: dict[str, str] = {}
+
+
+@app.post("/api/review-link")
+async def pickup(body: dict):
+    receipt = body.get("receipt")
+    token = ready.pop(receipt, None) if isinstance(receipt, str) else None
+    if not token:
+        raise HTTPException(404, headers=reviews.PRIVATE)
+    return reviews.JSONResponse({"path": f"/r/{token}"}, headers=reviews.PRIVATE)
+
+
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 webrtc = SmallWebRTCRequestHandler()
 
@@ -173,6 +198,10 @@ async def run_call(connection: SmallWebRTCConnection, session: CallSession, pc_i
             ACTIVE.pop(pc_id, None)
             VISITORS.pop(pc_id, None)
             session.finish()
+            if session.receipt and session.review_token:
+                ready[session.receipt] = session.review_token
+                session.review_token = None
+                asyncio.get_running_loop().call_later(120, ready.pop, session.receipt, None)
             logger.info(f"call {session.call_id} ended after {session.elapsed():.1f}s")
 
 
@@ -250,6 +279,8 @@ async def offer(body: dict, request: Request):
 
     if answer and (session := ACTIVE.get(answer["pc_id"])):
         answer["call_id"] = session.call_id
+        session.receipt = secrets.token_urlsafe(32)
+        answer["receipt"] = session.receipt
     return answer
 
 
