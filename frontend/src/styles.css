@@ -438,3 +438,23 @@ input:focus-visible {
 .appointment__treatment {
   color: var(--muted);
 }
+
+.site-nav { flex-wrap: wrap; }
+.page audio { display:block; width:100%; margin-block:1rem; }
+.review-step {
+ display:block;
+ width:100%;
+ padding:1rem;
+ margin-block:.75rem;
+ background:var(--surface);
+ border:1px solid var(--border);
+ border-radius:.75rem;
+ text-align:left;
+ font:inherit;
+ color:var(--text);
+ overflow-wrap:anywhere;
+}
+.review-step strong {color:var(--accent)}
+.review-step pre {white-space:pre-wrap}
+.review-step summary, button.review-step:enabled {cursor:pointer}
+.review-step:focus-visible, .review-step:hover {outline:2px solid var(--focus)}

@@ -1,8 +1,11 @@
 /** Read-only client for the private console API (backend/app/console_api.py). */
 
-const CONSOLE_API = (
-  (import.meta.env.VITE_CONSOLE_API as string | undefined) || "http://127.0.0.1:7861"
-).replace(/\/$/, "");
+export const CONSOLE_API = import.meta.env.DEV
+  ? (
+      (import.meta.env.VITE_CONSOLE_API as string | undefined) ||
+      "http://127.0.0.1:7861"
+    ).replace(/\/$/, "")
+  : "";
 
 export type Appointment = {
   appointment_id: string;
@@ -35,9 +38,14 @@ export type Week = {
 };
 
 /** The week that holds `date`; without one, the clinic's current week. */
-export async function fetchWeek(date: string | null, signal: AbortSignal): Promise<Week> {
+export async function fetchWeek(
+  date: string | null,
+  signal: AbortSignal,
+): Promise<Week> {
   const query = date ? `?date=${encodeURIComponent(date)}` : "";
-  const response = await fetch(`${CONSOLE_API}/api/appointments/week${query}`, { signal });
+  const response = await fetch(`${CONSOLE_API}/api/appointments/week${query}`, {
+    signal,
+  });
   if (!response.ok) throw new Error(`console API: HTTP ${response.status}`);
   return (await response.json()) as Week;
 }
