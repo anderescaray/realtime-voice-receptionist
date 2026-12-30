@@ -15,7 +15,6 @@ import numpy as np
 from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     InputAudioRawFrame,
-    InterruptionFrame,
     OutputAudioRawFrame,
     TTSStoppedFrame,
 )
@@ -33,7 +32,6 @@ VOICED_RMS = 300.0
 FRAME_MS = 20
 MIN_SPEECH_SECS = 0.04
 MERGE_GAP_SECS = 0.30
-MAX_SLIP_SECS = 0.10
 UNDERRUN_GAP_SECS = 0.10
 DEAD_AIR_GAP_SECS = 3.0
 
@@ -63,24 +61,22 @@ def lay_out_timeline(
     *,
     rate: int = RECORDING_RATE,
     duration_secs: float = 0.0,
-    max_slip: float = MAX_SLIP_SECS,
 ) -> np.ndarray:
     """Place mono int16 chunks on a timeline anchored at sample 0 = t 0.0 (`call_started`).
 
-    Chunks arriving up to `max_slip` seconds early (transport jitter) follow the
-    previous chunk without overwriting it; gaps stay silence.
+    A chunk arriving early (jitter or burst) follows the previous chunk instead of
+    overwriting it; silence gaps between chunks are preserved at their true timing.
     """
     placed: list[tuple[int, np.ndarray]] = []
     end = 0
-    slip_samples = round(max_slip * rate)
     for at, pcm in chunks:
         if not len(pcm):
             continue
         start = max(round(at * rate), 0)
-        if end - slip_samples <= start < end:
+        if start < end:
             start = end
         placed.append((start, pcm))
-        end = max(end, start + len(pcm))
+        end = start + len(pcm)
     min_samples = max(0, round(max(duration_secs, 0.0) * rate))
     total = max(end, min_samples)
     out = np.zeros(total, dtype=np.int16)
@@ -102,14 +98,17 @@ def detect_speech_segments(
     if not len(pcm) or rate <= 0:
         return []
     frame_len = max(1, round(rate * frame_ms / 1000))
-    n_frames = (len(pcm) + frame_len - 1) // frame_len
+    n_full = len(pcm) // frame_len
+    rem = len(pcm) % frame_len
+    n_frames = n_full + (1 if rem else 0)
     voiced = np.zeros(n_frames, dtype=bool)
-    for idx in range(n_frames):
-        window = pcm[idx * frame_len : (idx + 1) * frame_len]
-        if not len(window):
-            continue
-        rms = float(np.sqrt(np.mean(window.astype(np.float64) ** 2)))
-        voiced[idx] = rms >= rms_threshold
+    if n_full:
+        blocks = pcm[: n_full * frame_len].reshape(n_full, frame_len).astype(np.float64)
+        rms_full = np.sqrt(np.mean(blocks * blocks, axis=1))
+        voiced[:n_full] = rms_full >= rms_threshold
+    if rem:
+        tail = pcm[n_full * frame_len :].astype(np.float64)
+        voiced[n_full] = float(np.sqrt(np.mean(tail * tail))) >= rms_threshold
 
     raw: list[list[float]] = []
     in_seg = False
@@ -185,6 +184,21 @@ def _finite_nonneg(value: Any) -> float | None:
     return f if math.isfinite(f) and f >= 0.0 else None
 
 
+def _parse_segments(raw: Any) -> list[tuple[float, float]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[tuple[float, float]] = []
+    for seg in raw:
+        if not isinstance(seg, (list, tuple)) or len(seg) != 2:
+            continue
+        start = _finite_nonneg(seg[0])
+        end = _finite_nonneg(seg[1])
+        if start is not None and end is not None and end > start:
+            out.append((start, end))
+    out.sort()
+    return out
+
+
 def _merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
     if not intervals:
         return []
@@ -236,18 +250,8 @@ def compute_audio_metrics(
     duration_secs: float | None = None,
 ) -> dict[str, Any]:
     """Compute the post-call `audio_metrics` event payload (contracts §9.3, §13)."""
-    caller = [
-        (float(seg[0]), float(seg[1]))
-        for seg in timing.get("caller", [])
-        if isinstance(seg, (list, tuple)) and len(seg) == 2 and float(seg[1]) > float(seg[0])
-    ]
-    agent = [
-        (float(seg[0]), float(seg[1]))
-        for seg in timing.get("agent", [])
-        if isinstance(seg, (list, tuple)) and len(seg) == 2 and float(seg[1]) > float(seg[0])
-    ]
-    caller.sort()
-    agent.sort()
+    caller = _parse_segments(timing.get("caller"))
+    agent = _parse_segments(timing.get("agent"))
 
     # Greeting latency: prefer logged `greeting_latency`, else first agent speech onset.
     greeting_secs: float | None = None
@@ -310,19 +314,19 @@ def compute_audio_metrics(
         if kind == "silence_guard_fired":
             guard_firings += 1
             turn_id = ev.get("turn")
-            if turn_id is None:
+            if isinstance(turn_id, (int, str)) and not isinstance(turn_id, bool):
+                unanswered_ids.add(turn_id)
+            else:
                 anon_counter += 1
                 unanswered_ids.add(("anon_guard", anon_counter))
-            else:
-                unanswered_ids.add(turn_id)
         elif kind == "turn_skipped":
             skipped_turns += 1
             turn_id = ev.get("turn")
-            if turn_id is None:
+            if isinstance(turn_id, (int, str)) and not isinstance(turn_id, bool):
+                unanswered_ids.add(turn_id)
+            else:
                 anon_counter += 1
                 unanswered_ids.add(("anon_skip", anon_counter))
-            else:
-                unanswered_ids.add(turn_id)
         elif kind == "transcript" and ev.get("role") == "caller" and ev.get("echo") is True:
             echo_transcripts += 1
         elif kind == "transcript_missing":
@@ -330,12 +334,13 @@ def compute_audio_metrics(
 
     # Determine call timeline length for dead-air computation.
     candidates = [0.0]
-    if duration_secs is not None and math.isfinite(duration_secs) and duration_secs >= 0:
-        candidates.append(float(duration_secs))
+    dur_val = _finite_nonneg(duration_secs)
+    if dur_val is not None:
+        candidates.append(dur_val)
     if caller:
-        candidates.append(caller[-1][1])
+        candidates.append(max(e for _, e in caller))
     if agent:
-        candidates.append(agent[-1][1])
+        candidates.append(max(e for _, e in agent))
     for ev in events:
         if ev.get("kind") == "call_ended":
             dur = _finite_nonneg(ev.get("duration_secs"))
@@ -345,6 +350,9 @@ def compute_audio_metrics(
         if t_val is not None:
             candidates.append(t_val)
     total_secs = max(candidates)
+
+    underruns_raw = timing.get("underruns")
+    underrun_count = len(underruns_raw) if isinstance(underruns_raw, list) else 0
 
     return {
         "greeting_secs": greeting_secs,
@@ -360,7 +368,7 @@ def compute_audio_metrics(
         "dead_air_secs": _compute_dead_air(caller, agent, total_secs),
         "barge_ins": barge_ins,
         "yield_p50_ms": yield_p50_ms,
-        "underruns": len(timing.get("underruns", [])),
+        "underruns": underrun_count,
         "echo_transcripts": echo_transcripts,
         "transcripts_missing": transcripts_missing,
     }
@@ -403,7 +411,7 @@ class CallRecorder(BaseObserver):
         self.caller_chunks: list[tuple[float, np.ndarray]] = []
         self.agent_chunks: list[tuple[float, np.ndarray]] = []
         self.underruns: list[float] = []
-        self._agent_speaking_end: float | None = None
+        self._agent_delivery_end: float | None = None
         self._saved: bool = False
 
     @property
@@ -423,6 +431,8 @@ class CallRecorder(BaseObserver):
     def record_caller(
         self, at: float, audio: bytes, sample_rate: int, num_channels: int = 1
     ) -> None:
+        if self._saved:
+            return
         pcm = to_mono_24k(audio, sample_rate, num_channels)
         if len(pcm):
             self.caller_chunks.append((at, pcm))
@@ -430,26 +440,31 @@ class CallRecorder(BaseObserver):
     def record_agent(
         self, at: float, audio: bytes, sample_rate: int, num_channels: int = 1
     ) -> None:
+        """Record an outgoing agent chunk and flag transport delivery gaps (> 100 ms)."""
+        if self._saved:
+            return
         pcm = to_mono_24k(audio, sample_rate, num_channels)
         if not len(pcm):
             return
         self.agent_chunks.append((at, pcm))
-        rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2)))
-        if rms >= VOICED_RMS:
-            if (
-                self._agent_speaking_end is not None
-                and at - self._agent_speaking_end > UNDERRUN_GAP_SECS
-            ):
-                self.underruns.append(round(self._agent_speaking_end, 3))
-            self._agent_speaking_end = at + len(pcm) / RECORDING_RATE
+        chunk_end = at + len(pcm) / RECORDING_RATE
+        if self._agent_delivery_end is not None:
+            if at - self._agent_delivery_end > UNDERRUN_GAP_SECS:
+                self.underruns.append(round(self._agent_delivery_end, 3))
+            self._agent_delivery_end = max(self._agent_delivery_end, chunk_end)
+        else:
+            # Start delivery tracking once voiced audio starts leaving the transport.
+            rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2)))
+            if rms >= VOICED_RMS:
+                self._agent_delivery_end = chunk_end
 
     async def on_push_frame(self, data: FramePushed) -> None:
-        frame = data.frame
-        if isinstance(frame, (BotStoppedSpeakingFrame, TTSStoppedFrame, InterruptionFrame)):
-            if data.first_push:
-                self._agent_speaking_end = None
+        if self._saved or data.direction != FrameDirection.DOWNSTREAM:
             return
-        if data.direction != FrameDirection.DOWNSTREAM:
+        frame = data.frame
+        if isinstance(frame, (BotStoppedSpeakingFrame, TTSStoppedFrame)):
+            if self._is_output_source(data.source):
+                self._agent_delivery_end = None
             return
         if isinstance(frame, InputAudioRawFrame) and self._is_input_source(data.source):
             self.record_caller(
@@ -460,13 +475,15 @@ class CallRecorder(BaseObserver):
                 self.session.elapsed(), frame.audio, frame.sample_rate, frame.num_channels
             )
 
-    def _write_artifacts(self, duration_secs: float) -> tuple[Path, Path, float, dict[str, Any]]:
-        left = lay_out_timeline(
-            self.caller_chunks, rate=RECORDING_RATE, duration_secs=duration_secs
-        )
-        right = lay_out_timeline(
-            self.agent_chunks, rate=RECORDING_RATE, duration_secs=duration_secs
-        )
+    def _write_artifacts(
+        self,
+        duration_secs: float,
+        caller_chunks: list[tuple[float, np.ndarray]],
+        agent_chunks: list[tuple[float, np.ndarray]],
+        underruns: list[float],
+    ) -> tuple[Path, Path, float, dict[str, Any]]:
+        left = lay_out_timeline(caller_chunks, rate=RECORDING_RATE, duration_secs=duration_secs)
+        right = lay_out_timeline(agent_chunks, rate=RECORDING_RATE, duration_secs=duration_secs)
         wav_path = self._recordings_dir / f"{self.session.call_id}.wav"
         timing_path = self._recordings_dir / f"{self.session.call_id}.timing.json"
 
@@ -475,7 +492,7 @@ class CallRecorder(BaseObserver):
             "rate": RECORDING_RATE,
             "caller": detect_speech_segments(left, rate=RECORDING_RATE),
             "agent": detect_speech_segments(right, rate=RECORDING_RATE),
-            "underruns": sorted(self.underruns),
+            "underruns": sorted(underruns),
         }
         _write_json_atomic(timing_path, timing)
         return wav_path, timing_path, wav_secs, timing
@@ -506,7 +523,12 @@ class CallRecorder(BaseObserver):
             return None
         self._saved = True
         duration_secs = round(max(0.0, self.session.elapsed()), 3)
-        wav_path, timing_path, wav_secs, timing = self._write_artifacts(duration_secs)
+        wav_path, timing_path, wav_secs, timing = self._write_artifacts(
+            duration_secs,
+            list(self.caller_chunks),
+            list(self.agent_chunks),
+            list(self.underruns),
+        )
         metrics = self._log_results(wav_path, wav_secs, timing)
         return wav_path, timing_path, metrics
 
@@ -516,8 +538,11 @@ class CallRecorder(BaseObserver):
             return None
         self._saved = True
         duration_secs = round(max(0.0, self.session.elapsed()), 3)
+        caller_snap = list(self.caller_chunks)
+        agent_snap = list(self.agent_chunks)
+        underrun_snap = list(self.underruns)
         wav_path, timing_path, wav_secs, timing = await asyncio.to_thread(
-            self._write_artifacts, duration_secs
+            self._write_artifacts, duration_secs, caller_snap, agent_snap, underrun_snap
         )
         metrics = self._log_results(wav_path, wav_secs, timing)
         return wav_path, timing_path, metrics

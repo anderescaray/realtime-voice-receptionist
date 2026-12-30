@@ -385,3 +385,175 @@ async def test_run_pipeline_records_stereo_wav_and_console_api_reads_it(tmp_path
     assert audio_resp.status_code == 200 and audio_resp.headers["content-type"] == "audio/wav"
     timing_resp = client.get("/api/calls/a1b2c3d4e5f6/timing")
     assert timing_resp.status_code == 200 and timing_resp.json()["rate"] == RECORDING_RATE
+
+
+# --- Round 1 review regression tests ----------------------------------------
+
+
+def test_paced_greeting_clip_with_speech_pauses_produces_zero_underruns(tmp_path):
+    """Natural > 100 ms pauses inside continuously paced speech are NOT underruns."""
+    s = make_session(tmp_path, voice="cascade")
+    rec = CallRecorder(s, recordings_dir=tmp_path / "rec")
+
+    # Feed the real committed Spanish greeting clip in paced 40 ms chunks.
+    clip = clips.load("kokoro-ef_dora")["greeting", "es"]
+    chunk_bytes = 2 * round(0.04 * RECORDING_RATE)
+    t = 0.2
+    for offset in range(0, len(clip.audio), chunk_bytes):
+        rec.record_agent(t, clip.audio[offset : offset + chunk_bytes], RECORDING_RATE, 1)
+        t += 0.04
+    assert rec.underruns == []
+
+    # Synthetic in-stream 250 ms silent pause delivered continuously -> still 0 underruns.
+    rec2 = CallRecorder(s, recordings_dir=tmp_path / "rec2")
+    silence_40ms = bytes(chunk_bytes)
+    voiced_40ms = sine_pcm(0.04).tobytes()
+    t = 0.0
+    for chunk in [voiced_40ms, *[silence_40ms] * 7, voiced_40ms]:
+        rec2.record_agent(t, chunk, RECORDING_RATE, 1)
+        t += 0.04
+    assert rec2.underruns == []
+
+    # Actual 200 ms delivery stall -> 1 underrun.
+    rec3 = CallRecorder(s, recordings_dir=tmp_path / "rec3")
+    rec3.record_agent(1.0, voiced_40ms, RECORDING_RATE, 1)
+    rec3.record_agent(1.24, voiced_40ms, RECORDING_RATE, 1)  # ended 1.04, 200ms stall
+    assert rec3.underruns == [1.04]
+
+
+async def test_utterance_stop_resets_only_on_downstream_output_transport_regardless_of_first_push(
+    tmp_path, monkeypatch
+):
+    from pipecat.frames.frames import InterruptionFrame
+
+    s = make_session(tmp_path, voice="openai")
+    clock = Mock(return_value=0.0)
+    monkeypatch.setattr(s, "elapsed", clock)
+    out_src = object()
+    upstream_tts = object()
+    rec = CallRecorder(s, output_transport=out_src, recordings_dir=tmp_path / "rec")
+
+    def push(frame, source, *, first_push: bool, direction=FrameDirection.DOWNSTREAM):
+        return SimpleNamespace(
+            frame=frame, source=source, first_push=first_push, direction=direction
+        )
+
+    # Utterance 1 starts at t=1.0.
+    clock.return_value = 1.0
+    await rec.on_push_frame(
+        push(
+            OutputAudioRawFrame(sine_pcm(0.04).tobytes(), RECORDING_RATE, 1),
+            out_src,
+            first_push=True,
+        )
+    )
+    # Upstream TTSStoppedFrame (first_push=True, source != out_src) must NOT reset tracking.
+    await rec.on_push_frame(push(TTSStoppedFrame(), upstream_tts, first_push=True))
+    # InterruptionFrame during a protected clip must NOT reset tracking.
+    await rec.on_push_frame(push(InterruptionFrame(), out_src, first_push=True))
+    # Delivery stall at 1.24 IS still detected!
+    clock.return_value = 1.24
+    await rec.on_push_frame(
+        push(
+            OutputAudioRawFrame(sine_pcm(0.04).tobytes(), RECORDING_RATE, 1),
+            out_src,
+            first_push=True,
+        )
+    )
+    assert rec.underruns == [1.04]
+
+    # Downstream TTSStoppedFrame from output transport with first_push=False DOES reset tracking.
+    await rec.on_push_frame(push(TTSStoppedFrame(), out_src, first_push=False))
+    # Normal inter-turn gap to t=4.0 must NOT be flagged as an underrun.
+    clock.return_value = 4.0
+    await rec.on_push_frame(
+        push(
+            OutputAudioRawFrame(sine_pcm(0.04).tobytes(), RECORDING_RATE, 1),
+            out_src,
+            first_push=True,
+        )
+    )
+    assert rec.underruns == [1.04]
+
+
+def test_lay_out_timeline_never_overwrites_on_long_burst():
+    chunks = [(1.0, np.full(480, i + 1, dtype=np.int16)) for i in range(10)]
+    out = lay_out_timeline(chunks, rate=RECORDING_RATE)
+    base = RECORDING_RATE
+    for i in range(10):
+        assert np.all(out[base + i * 480 : base + (i + 1) * 480] == i + 1)
+
+
+def test_compute_audio_metrics_defensive_inputs():
+    timing = {
+        "rate": RECORDING_RATE,
+        "caller": [[1.0, 5.0], [2.0, 3.0]],  # nested intervals
+        "agent": [[0.5, 4.0], [1.0, 2.0]],
+        "underruns": None,
+    }
+    events = [
+        {"t": 5.5, "kind": "silence_guard_fired", "turn": True},  # bool ignored as turn_id
+        {"t": 6.0, "kind": "turn_skipped", "turn": {"bad": 1}},  # unhashable handled safely
+    ]
+    m = compute_audio_metrics(timing, events, duration_secs=6.0)
+    assert m["underruns"] == 0
+    assert m["unanswered_turns"] == 2
+
+
+async def test_voice_none_writes_no_recording_and_connected_empty_call_records_cleanly(
+    tmp_path, monkeypatch
+):
+    from app.voice import none as voice_none
+
+    rec_dir = tmp_path / "recordings"
+    monkeypatch.setattr(config, "RECORDINGS_DIR", rec_dir)
+    monkeypatch.setattr(config, "CLIPS_VOICE_SET", "kokoro-ef_dora")
+    monkeypatch.setattr(control, "JITTER_TAIL_SECS", 0.0)
+    monkeypatch.setattr(control, "DRAIN_SPEECH_SECS", 0.1)
+
+    # 1. VOICE=none is exempt from recording (§3.2).
+    class MinimalTransport:
+        def __init__(self):
+            self._in = BaseInputTransport(TransportParams(audio_in_enabled=True))
+            self._out = BaseOutputTransport(TransportParams(audio_out_enabled=True))
+            self._handlers = {}
+
+        def input(self):
+            return self._in
+
+        def output(self):
+            return self._out
+
+        def event_handler(self, name):
+            def deco(fn):
+                self._handlers[name] = fn
+                return fn
+
+            return deco
+
+        async def fire(self, name, *args):
+            if fn := self._handlers.get(name):
+                await fn(self, *args)
+
+    s_none = make_session(tmp_path, call_id="111122223333", voice="none")
+    t_none = MinimalTransport()
+
+    async def disconnect_none():
+        await asyncio.sleep(0.05)
+        await t_none.fire("on_client_disconnected", None)
+
+    d = asyncio.create_task(disconnect_none())
+    await asyncio.wait_for(voice_none.run_call(t_none, s_none), timeout=5.0)
+    await d
+    s_none.finish()
+    assert not (rec_dir / "111122223333.wav").exists()
+    assert not any(e["kind"] in ("recording_saved", "audio_metrics") for e in read_events(s_none))
+
+    # 2. Connected call with zero captured audio still saves a clean empty WAV + metrics.
+    s_empty = make_session(tmp_path, call_id="444455556666", voice="cascade")
+    rec_empty = CallRecorder(s_empty, recordings_dir=rec_dir)
+    saved = rec_empty.save()
+    assert saved is not None
+    wav_path, timing_path, metrics = saved
+    assert wav_path.is_file() and timing_path.is_file()
+    assert metrics["turns"] == 0 and metrics["unanswered_turns"] == 0
