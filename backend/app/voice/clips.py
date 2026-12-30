@@ -21,6 +21,7 @@ def active_set(voice):
         or {
             "cascade": cascade_set(),
             "gemini": f"gemini-{config.GEMINI_VOICE}",
+            "grok": f"grok-{config.GROK_VOICE}",
             "openai": f"openai-{config.OPENAI_VOICE}",
         }[voice].lower()
     )

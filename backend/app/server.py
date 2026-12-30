@@ -78,6 +78,14 @@ async def lifespan(app: FastAPI):
         if config.CASCADE_TTS == "kokoro":
             logger.info("loading the local Kokoro voice (first run downloads ~330 MB)")
         await asyncio.to_thread(cascade.warm_up)
+    elif config.VOICE == "gemini":
+        from app.voice import gemini
+
+        await asyncio.to_thread(gemini.warm_up)
+    elif config.VOICE == "grok":
+        from app.voice import grok
+
+        await asyncio.to_thread(grok.warm_up)
     logger.info(f"ready: VOICE={config.VOICE} on http://localhost:{config.PORT}")
     yield
     await webrtc.close()
@@ -217,9 +225,17 @@ async def health():
         tts_model = voice.load("cascade").tts_price_model()
     else:
         tts, tts_model = None, None
+    mode = voice.load("gemini").gemini_mode() if config.VOICE == "gemini" else None
+    s2s_model = {
+        "gemini": config.GEMINI_MODEL,
+        "grok": config.GROK_MODEL,
+        "openai": config.OPENAI_LIVE_MODEL,
+    }.get(config.VOICE)
     return {
         "ok": True,
         "voice": config.VOICE,
+        "mode": mode,
+        "s2s_model": s2s_model,
         "tts": tts,
         "tts_model": tts_model,
         "active_calls": len(ACTIVE),

@@ -18,6 +18,7 @@ DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
+XAI_API_KEY = os.getenv("XAI_API_KEY", "")
 
 # Cascade (option B). Flux models detect the end of the turn themselves;
 # Nova models rely on the local turn model instead.
@@ -33,12 +34,19 @@ ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "F0l0zg5A8H7I6s7HBQb9")
 ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "eleven_flash_v2_5")
 
 # Speech-to-speech, option A1 (Gemini Live on the Gemini API).
+# GEMINI_MODE: "brain" (ask_clinic -> Claude brain) or "direct" (clinic tools directly).
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-live")
 GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Kore")
+GEMINI_MODE = os.getenv("GEMINI_MODE", "brain")
 
 # Speech-to-speech, option A2 (OpenAI Live API).
 OPENAI_LIVE_MODEL = os.getenv("OPENAI_LIVE_MODEL", "gpt-live-1")
 OPENAI_VOICE = os.getenv("OPENAI_VOICE", "marin")
+
+# Speech-to-speech, Grok Voice 3.0 (xAI Voice Agent API, wire-compatible with Realtime).
+GROK_MODEL = os.getenv("GROK_MODEL", "grok-voice-latest")
+GROK_VOICE = os.getenv("GROK_VOICE", "eve")
+XAI_REALTIME_URL = os.getenv("XAI_REALTIME_URL", "wss://api.x.ai/v1/realtime")
 
 # One JSONL file per call.
 CALLS_DIR = Path(os.getenv("CALLS_DIR", str(ROOT / "data" / "calls")))

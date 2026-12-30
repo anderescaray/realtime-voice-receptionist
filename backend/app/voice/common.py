@@ -8,6 +8,7 @@ from typing import Any
 
 from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
     ErrorCategory,
     ErrorFrame,
@@ -20,11 +21,16 @@ from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
-from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMContextAggregatorPair,
+    LLMUserAggregatorParams,
+)
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_input import BaseInputTransport
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import BaseTransport
+from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from app import config, tools
@@ -32,9 +38,11 @@ from app.brain import Brain, unavailable
 from app.recorder import CallRecorder
 from app.session import CallSession
 from app.voice.control import CallControl
+from app.voice.playout import ModelPlayout
 from app.voice.transcripts import Transcripts
 
 PROVIDER_ERROR_CATEGORIES: tuple[str, ...] = ("quota", "auth", "unavailable", "other")
+S2S_IN_RATE, S2S_OUT_RATE = 16_000, 24_000
 
 _QUOTA_TERMS = re.compile(
     r"\b(quota|credits?|billing|balance|insufficient_quota|quota_exceeded|payment\s+required)\b",
@@ -54,7 +62,9 @@ _SECRET_QUERY_RE = re.compile(
     re.I,
 )
 _SECRET_BEARER_RE = re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}", re.I)
-_SECRET_TOKEN_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,})")
+_SECRET_TOKEN_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|xai-[A-Za-z0-9_-]{8,})"
+)
 _NET_CLASS_NAMES = (
     "Timeout",
     "Connection",
@@ -222,13 +232,80 @@ def classify_provider_error(exc: Any) -> str:
 
 
 def provider_name(source: Any, fallback: str = "unknown") -> str:
-    """Infer a short provider label (deepgram, anthropic, elevenlabs, gemini, openai, ...)."""
+    """Infer a short provider label (deepgram, anthropic, elevenlabs, gemini, openai, xai, ...)."""
     if source is not None:
         hint = f"{type(source).__module__}.{type(source).__name__}".lower()
-        for name in ("deepgram", "anthropic", "elevenlabs", "kokoro", "gemini", "openai", "google"):
+        for name in (
+            "deepgram",
+            "anthropic",
+            "elevenlabs",
+            "kokoro",
+            "gemini",
+            "openai",
+            "google",
+            "xai",
+            "grok",
+        ):
             if name in hint:
-                return "gemini" if name == "google" else name
+                if name == "google":
+                    return "gemini"
+                if name == "grok":
+                    return "xai"
+                return name
     return fallback
+
+
+def checked_api_key(key: str, env_name: str, *, exc_type: type[Exception] = ValueError) -> str:
+    """Return `key`, or raise `exc_type` naming only `env_name` (never echoing the secret)."""
+    if not key:
+        raise exc_type(f"{env_name} is not set in .env")
+    if not key.isascii() or not key.isprintable() or any(c.isspace() for c in key):
+        raise exc_type(
+            f"{env_name} contains spaces, line breaks or other characters a key "
+            "cannot have; copy it again into .env"
+        )
+    return key
+
+
+def s2s_user_aggregator_params(*, enable_interruptions: bool = False) -> LLMUserAggregatorParams:
+    """Shared aggregator params for full-duplex realtime S2S models (OpenAI Live, Grok Voice)."""
+    return LLMUserAggregatorParams(
+        vad_analyzer=SileroVADAnalyzer(),
+        user_turn_strategies=ExternalUserTurnStrategies(enable_interruptions=enable_interruptions),
+    )
+
+
+async def run_s2s_pipeline(
+    transport: BaseTransport,
+    session: CallSession,
+    llm: Any,
+    *,
+    context: LLMContext,
+    user_params: LLMUserAggregatorParams,
+    model: str,
+    in_rate: int = S2S_IN_RATE,
+    out_rate: int = S2S_OUT_RATE,
+) -> None:
+    """Run a standard speech-to-speech pipeline through the shared plumbing."""
+    aggregators = LLMContextAggregatorPair(context, user_params=user_params)
+    pipeline = Pipeline(
+        [
+            transport.input(),
+            aggregators.user(),
+            llm,
+            ModelPlayout(control_for(session)),
+            transport.output(),
+            aggregators.assistant(),
+        ]
+    )
+    await run_pipeline(
+        transport,
+        session,
+        pipeline,
+        aggregators,
+        usage=UsageLogger(session, service="s2s", model=model),
+        params=PipelineParams(audio_in_sample_rate=in_rate, audio_out_sample_rate=out_rate),
+    )
 
 
 async def handle_provider_error(

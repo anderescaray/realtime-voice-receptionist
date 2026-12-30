@@ -24,6 +24,7 @@ MODULES = (
     "pipecat.audio.vad.vad_controller",
     "pipecat.turns.user_stop.turn_analyzer_user_turn_stop_strategy",
     "pipecat.turns.user_stop.classifier_user_turn_stop_strategy",
+    "pipecat.services.xai.realtime.llm",
 )
 
 

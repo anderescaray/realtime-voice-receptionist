@@ -24,28 +24,25 @@ Costs: usage arrives as cumulative live audio seconds (`session.usage.updated` a
 `store=False` so OpenAI does not retain the call.
 """
 
-from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineParams
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.processors.aggregators.llm_response_universal import (
-    LLMContextAggregatorPair,
-    LLMUserAggregatorParams,
-)
+from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregatorParams
 from pipecat.services.openai.live import events
 from pipecat.services.openai.live.llm import OpenAILiveLLMService
 from pipecat.transports.base_transport import BaseTransport
-from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
 from app import config
 from app.session import CallSession
 from app.voice.clips import active_set
-from app.voice.common import UsageLogger, control_for, run_pipeline
-from app.voice.playout import ModelPlayout
+from app.voice.common import (
+    S2S_IN_RATE,
+    S2S_OUT_RATE,
+    run_s2s_pipeline,
+    s2s_user_aggregator_params,
+)
 
 # Caller audio at 16 kHz for the local VAD (the service resamples it to 24 kHz);
 # the model speaks PCM16 at 24 kHz.
-IN_RATE, OUT_RATE = 16_000, 24_000
+IN_RATE, OUT_RATE = S2S_IN_RATE, S2S_OUT_RATE
 
 
 class LoggedOpenAILiveLLMService(OpenAILiveLLMService):
@@ -74,10 +71,7 @@ def make_context(session: CallSession) -> LLMContext:
 
 def make_user_aggregator_params() -> LLMUserAggregatorParams:
     """User aggregator params: model owns turns/barge-in; local VAD only anchors latency."""
-    return LLMUserAggregatorParams(
-        vad_analyzer=SileroVADAnalyzer(),
-        user_turn_strategies=ExternalUserTurnStrategies(enable_interruptions=False),
-    )
+    return s2s_user_aggregator_params()
 
 
 def make_llm(session: CallSession) -> OpenAILiveLLMService:
@@ -106,24 +100,13 @@ async def run_call(transport: BaseTransport, session: CallSession) -> None:
         s2s_voice=config.OPENAI_VOICE,
     )
     llm = make_llm(session)
-    context = make_context(session)
-    aggregators = LLMContextAggregatorPair(context, user_params=make_user_aggregator_params())
-    pipeline = Pipeline(
-        [
-            transport.input(),
-            aggregators.user(),
-            llm,
-            ModelPlayout(control_for(session)),
-            transport.output(),
-            aggregators.assistant(),
-        ]
-    )
-
-    await run_pipeline(
+    await run_s2s_pipeline(
         transport,
         session,
-        pipeline,
-        aggregators,
-        usage=UsageLogger(session, service="s2s", model=config.OPENAI_LIVE_MODEL),
-        params=PipelineParams(audio_in_sample_rate=IN_RATE, audio_out_sample_rate=OUT_RATE),
+        llm,
+        context=make_context(session),
+        user_params=make_user_aggregator_params(),
+        model=config.OPENAI_LIVE_MODEL,
+        in_rate=IN_RATE,
+        out_rate=OUT_RATE,
     )

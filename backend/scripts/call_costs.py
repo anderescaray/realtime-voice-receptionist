@@ -50,12 +50,14 @@ S2S_PER_MTOK = {
     "gemini-3.8-live": (0.75, 3.00, 4.50, 12.00),
 }
 
-# Speech-to-speech models billed per minute of live audio (prices as of 2026-12-02).
+# Speech-to-speech models billed per minute of live audio (prices as of 2026-12-30).
 # Usage reports are cumulative for the session, so only the largest value per model
 # counts, and never less than the call's length (see report()).
-S2S_PER_MIN_AS_OF = "2026-12-02"
+S2S_PER_MIN_AS_OF = "2026-12-30"
 S2S_PER_MIN = {
     "gpt-live-1": 0.05,
+    "grok-voice-latest": 0.08,
+    "grok-voice-3": 0.08,
 }
 
 # Synthesised characters, US$ per million. Kokoro runs on our own machine: no per-call
@@ -123,6 +125,7 @@ class Turn:
 class CallReport:
     call_id: str
     voice: str = "?"
+    mode: str = ""
     channel: str = ""
     stt: str = ""
     s2s: str = ""
@@ -185,6 +188,8 @@ class CallReport:
         if self.voice == "cascade":
             # Calls logged before B2 have no `tts`: they all spoke with Kokoro.
             label += f"+{(self.tts or 'kokoro').split(':')[0]}"
+        elif self.voice == "gemini" and self.mode == "direct":
+            label += "+direct"
         if self.channel == "eval" and not label.startswith("eval"):
             label = f"eval:{label}"
         return label
@@ -271,6 +276,8 @@ def report(path: Path) -> CallReport:
         elif kind == "voice_config":
             if isinstance(e.get("voice"), str):
                 r.voice = e["voice"]
+            if isinstance(e.get("mode"), str):
+                r.mode = e["mode"]
             if isinstance(e.get("stt"), str):
                 r.stt = e["stt"]
             if isinstance(e.get("s2s"), str):
@@ -365,6 +372,11 @@ def report(path: Path) -> CallReport:
                 reported = _nonneg_float(e.get("live_seconds"))
                 if reported is not None:
                     live_secs[model] = max(live_secs.get(model, 0.0), reported)
+            elif model in S2S_PER_MIN:
+                # Per-minute S2S models (e.g. Grok Voice 3.0) may also emit token metrics;
+                # keep token counts for visibility without double-billing or flagging unpriced.
+                r.input_tokens += _nonneg_int(e.get("input_tokens"))
+                r.output_tokens += _nonneg_int(e.get("output_tokens"))
             else:
                 r.s2s_usd += s2s_usd(e, r)
         elif kind == "usage" and e.get("service") == "tts":

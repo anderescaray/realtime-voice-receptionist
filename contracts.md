@@ -44,7 +44,8 @@ Rules:
 
 | VOICE | Option | What it is | Status |
 |---|---|---|---|
-| `gemini` | A1 | Gemini Live, speech to speech | Built (no tools yet). **Primary, provisional** |
+| `gemini` | A1 | Gemini Live, speech to speech. `GEMINI_MODE=brain` (default, bake-off candidate a) hands clinic questions to the Claude brain via `ask_clinic`; `GEMINI_MODE=direct` (bake-off candidate b) wires the clinic tools directly to Gemini Live with the same code-enforced rules | Built (`brain` in VO-02, `direct` prepared for VO-12). **Primary, provisional** |
+| `grok` | C | Grok Voice 3.0 (xAI Voice Agent API, `grok-voice-latest`, wire-compatible with the OpenAI Realtime API, $0.08/min), speech to speech with `ask_clinic` to the Claude brain | Prepared for VO-12 bake-off (candidate c) |
 | `cascade` | B | Deepgram Flux speech-to-text, Claude Haiku 5.5, Kokoro speech on the host. With `CASCADE_TTS=elevenlabs` (option **B2**), ElevenLabs speech instead (`ELEVENLABS_MODEL`, default `eleven_flash_v2_5`; `ELEVENLABS_VOICE_ID`) | Built with clinic tools (VO-02). **Fallback**. B2 built, not yet measured (VO-11) |
 | `openai` | A2 | OpenAI GPT-Live-1 (`gpt-live-1`, Live API), speech to speech | Built, voice only: no tools, no brain hand-off (VO-08). Brain hand-off in VO-05 (optional candidate for VO-12) |
 | `none` | – | Silent stub: wires audio in and out, says nothing | Built. Plumbing tests only |
@@ -69,7 +70,7 @@ A layer must:
 
 1. Let the plumbing play the `greeting` clip (§6) as soon as the transport connects, and not generate a greeting of its own. The clip tells the caller that the call is recorded and that they are talking to an AI, so that statement never depends on a model.
 2. Use `session.instructions()` as its system prompt (the per-call prompt, VO-01).
-3. Hand every clinic question to the brain (§4). The speech-to-speech layers get exactly one tool, `ask_clinic`; the cascade gets the clinic tools directly (§4.3).
+3. Hand every clinic question to the brain (§4). The speech-to-speech layers get exactly one tool, `ask_clinic`; the cascade (and the VO-12 bake-off mode `VOICE=gemini` with `GEMINI_MODE=direct`) gets the clinic tools directly (§4.3).
 4. Log both sides' speech as `transcript` events with `role` `"caller"` or `"agent"` (§8). Caller transcripts are required: red-flag detection, the silence guard and dead-air prompts all read them. Caller transcripts go through the plumbing, which adds the caller speech segment they belong to and the echo check (§7.7) before logging; a layer never sets `echo` itself.
 5. Log what the call consumed as `usage` events.
 6. Run through the shared plumbing in `app/voice/common.py` (`run_pipeline`). Built through VO-10 are transcripts, latency, usage, fixed phrases and the call cap. The silence guard, dead-air prompts, provider-error handling and recorder taps remain with VO-03 and VO-04. A layer must not re-implement any of them.
@@ -84,7 +85,7 @@ The `none` stub is exempt from 1 to 7: it says nothing, has no prompt, no brain,
 |---|---|---|---|
 | `session.now` | aware `datetime` | `CallSession.start()` | §2. Never changes during the call |
 | `session.greeting` | str | session | Set by `CallSession.start()` from the `greeting.<lang>` entry of the active clip set's `clips/<voice_set>/manifest.json` (§6.1; the `CLIPS_VOICE_SET` set when that override is on), in the starting language. The plumbing logs it as an agent `transcript` when it plays the `greeting` clip |
-| `session.language` | `"es"` \| `"en"` | call server at start; then the voice layer, through `session.set_language(lang)` | Starts as the language of the page the call came from (`es` if none), so the opening disclosure is in a language the visitor reads. The cascade sets it from the speech-to-text language tag of each final caller transcript; the speech-to-speech layers from the `language` of each `ask_clinic`. A change is logged as `language_changed`. Tools, the brain and fixed phrases read it; nothing else writes it |
+| `session.language` | `"es"` \| `"en"` | call server at start; then the voice layer, through `session.set_language(lang)` | Starts as the language of the page the call came from (`es` if none), so the opening disclosure is in a language the visitor reads. The cascade sets it from the speech-to-text language tag of each final caller transcript; the speech-to-speech layers from the `language` of each `ask_clinic` (known bake-off limitation: `GEMINI_MODE=direct` has no `ask_clinic` and Gemini Live transcripts omit language tags, so `session.language` stays at the starting language). A change is logged as `language_changed`. Tools, the brain and fixed phrases read it; nothing else writes it |
 
 **How the page passes its language (CO-03).** The browser page sends it in the `/api/offer` body as `request_data: {"language": "es" | "en"}`, next to `sdp` and `type`. It goes inside `request_data` because Pipecat's `SmallWebRTCRequest.from_dict` refuses unknown top-level keys. The call server reads it at call start; a missing or unknown value means `es`. (To read on the server: VO-02.)
 
@@ -309,7 +310,7 @@ When `confirm_pending` runs on a `book`, `register_book`, `move` or `cancel`, th
 
 Prerecorded clips, one per phrase and language, in one set per voice: `backend/app/voice/clips/<voice_set>/<id>.<lang>.wav` (mono, 16-bit, 24 kHz). They are committed, so they play even when every provider is down. The text in this table is the source; change it here and regenerate. (Decision D18.)
 
-- **Voice sets.** Each layer names the set that sounds like its own voice, from its config: `kokoro-<KOKORO_VOICE>` for `cascade` (today `kokoro-ef_dora`), or `elevenlabs-<ELEVENLABS_VOICE_ID>` when `CASCADE_TTS=elevenlabs`, `gemini-<GEMINI_VOICE>` for `gemini` (today `gemini-kore`), `openai-<voice>` for `openai` once VO-05 picks a voice, lowercased. `none` needs no set. The active set is logged in `voice_config` (`voice_set`).
+- **Voice sets.** Each layer names the set that sounds like its own voice, from its config: `kokoro-<KOKORO_VOICE>` for `cascade` (today `kokoro-ef_dora`), or `elevenlabs-<ELEVENLABS_VOICE_ID>` when `CASCADE_TTS=elevenlabs`, `gemini-<GEMINI_VOICE>` for `gemini` (today `gemini-kore`), `grok-<GROK_VOICE>` for `grok` (today `grok-eve`), `openai-<voice>` for `openai` once VO-05 picks a voice, lowercased. `none` needs no set. The active set is logged in `voice_config` (`voice_set`).
 - **Pluggable generator.** `make clips VOICE_SET=<set>` (default: the active `VOICE`'s set) renders every phrase in both languages through a generator module `app/voice/clipgen/<engine>.py` that exposes `render(text, lang, voice) -> bytes` (WAV in the format above). `kokoro` runs locally at no cost. A generator that calls a paid provider (`gemini`, `openai`, `elevenlabs`) refuses to run without `--paid` (`make clips … PAID=1`; without it, the script prints the clip and character count and stops), and is run only with the human's approval, recorded on the board.
 - **Manifest per set.** `clips/<voice_set>/manifest.json` records `voice_set`, the generator, its model and voice, and each clip's rendered text and SHA-256.
 - **Start-up check.** The call server checks the active `VOICE`'s set: every phrase in both languages present, the manifest's `voice_set` equal to the active one, and every rendered text equal to the table rendered from the seed (below). It refuses to start otherwise. `CLIPS_VOICE_SET` may point a development server at another set (for example the Kokoro set while no Gemini set exists); the server logs the override (`voice_config.clips_override`). The public server never runs with it: OP-02 launches only with `CLIPS_VOICE_SET` unset.
@@ -491,7 +492,7 @@ The log is private: it holds transcripts and patient data. Only the console API 
 | kind | Fields | Status |
 |---|---|---|
 | `call_started` | `schema`, `now` (call clock, ISO), `monotonic`, `voice`, `channel` (`browser`\|`bench`\|`eval`\|`phone`), `language` (starting language) | Built (no `schema` or `language` yet) |
-| `voice_config` | `voice` plus the layer's models and voice names, `voice_set` (§6.1), `clips_override?` | Built |
+| `voice_config` | `voice` plus the layer's models and voice names, `mode?` (`brain`\|`direct` for `gemini`), `voice_set` (§6.1), `clips_override?` | Built |
 | `transcript` | `role` `caller`\|`agent`, `text`, `interrupted?` (agent; not reported by `openai`, where the model handles barge-in itself and only a turn open at hang-up is marked), `language?`, `speech?` (`[start, end]` of the caller speech segment), `echo?` (caller, §7.7), `phrase?` (recorded agent audio) | Built |
 | `transcript_missing` | `speech` (`[start, end]`), `waited_secs` (§5.11) | To build |
 | `language_changed` | `language` | To build |

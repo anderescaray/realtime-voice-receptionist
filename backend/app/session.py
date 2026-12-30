@@ -383,7 +383,7 @@ class CallSession:
             catalogue = None
         if brain:
             return prompt.brain_prompt(self.now, self.language, catalogue)
-        if self.voice == "cascade":
+        if self.voice == "cascade" or (self.voice == "gemini" and config.GEMINI_MODE == "direct"):
             return prompt.cascade_prompt(self.now, self.language, catalogue)
         name = catalogue.site.name if catalogue else "the dental clinic"
         return prompt.voice_prompt(self.language, name)

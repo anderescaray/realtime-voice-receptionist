@@ -22,6 +22,11 @@ from scripts.transcript_timing import read_calls, report
 from tests.session_fixtures import make_session, read_events
 
 
+@pytest.fixture(autouse=True)
+def _default_gemini_mode(monkeypatch):
+    monkeypatch.setattr(config, "GEMINI_MODE", "brain")
+
+
 async def test_gemini(monkeypatch, tmp_path):
     session = make_session(tmp_path, voice="gemini")
     result = {"say": "Hello", "phrase": None}

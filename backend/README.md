@@ -45,13 +45,15 @@ counters belong to one process, so running several servers would need a shared s
 | VOICE | What it is |
 |---|---|
 | `cascade` | Option B: Deepgram speech-to-text, Claude Haiku, Kokoro speech on this machine. `CASCADE_TTS=elevenlabs` makes it option B2: ElevenLabs speech (needs `ELEVENLABS_API_KEY`) |
-| `gemini` | Option A1: Gemini Live (`gemini-3.8-live`), speech to speech. Needs `GOOGLE_API_KEY` and `ANTHROPIC_API_KEY` |
+| `gemini` | Option A1: Gemini Live (`gemini-3.8-live`), speech to speech. `GEMINI_MODE=brain` (default) uses `ask_clinic` -> Claude brain (needs `GOOGLE_API_KEY` and `ANTHROPIC_API_KEY`); `GEMINI_MODE=direct` wires clinic tools directly to Gemini Live (needs `GOOGLE_API_KEY`) |
+| `grok` | Grok Voice 3.0 (xAI Voice Agent API, `grok-voice-latest`, $0.08/min), speech to speech with `ask_clinic` -> Claude brain. Needs `XAI_API_KEY` and `ANTHROPIC_API_KEY` |
 | `openai` | Option A2: OpenAI Live (`gpt-live-1`), voice only, no clinic tools. Needs `OPENAI_API_KEY` |
 | `none` | Silent stub for plumbing tests |
 
 Cascade settings: `DEEPGRAM_MODEL` (`flux-general-multi` by default, or `nova-3` with
 `DEEPGRAM_LANGUAGE=multi`), `ANTHROPIC_MODEL`, `KOKORO_VOICE`, `CASCADE_TTS` (`kokoro` or `elevenlabs`), `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL`. Gemini settings:
-`GEMINI_MODEL`, `GEMINI_VOICE`. On the Gemini API free tier, Google may use what is
+`GEMINI_MODEL`, `GEMINI_VOICE`, `GEMINI_MODE` (`brain` or `direct`). Grok settings:
+`GROK_MODEL`, `GROK_VOICE`, `XAI_REALTIME_URL`. On the Gemini API free tier, Google may use what is
 sent to improve its products, so test it with the scripted callers only.
 
 ## Recorded speech

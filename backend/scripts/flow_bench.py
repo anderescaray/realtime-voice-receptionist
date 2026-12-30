@@ -335,11 +335,11 @@ async def main():
     if (
         not math.isfinite(args.max_usd)
         or args.max_usd <= 0
-        or config.VOICE not in ("gemini", "cascade", "openai")
+        or config.VOICE not in ("gemini", "grok", "cascade", "openai")
         or (config.VOICE == "openai" and args.cases != ["audio"])
     ):
         parser.error(
-            "Choose gemini or cascade (openai for audio only) and a positive finite budget"
+            "Choose gemini, grok or cascade (openai for audio only) and a positive finite budget"
         )
     logger.remove()
     logger.add(lambda m: print(m, end=""), level="ERROR")
