@@ -126,10 +126,9 @@ class Transcripts(BaseObserver):
                         self.flush_requests(self.turn)
                         if self.turn.start is None:
                             self.turn = Turn()
-                elif self.session.voice == "gemini" and (
-                    self.turn.end is not None or self.turn.start is None
-                ):
-                    # Gemini direct-tools mode: flush settled fragments before confirm_pending.
+                elif self.session.voice == "gemini" and self.turn.fragments:
+                    # Gemini direct-tools mode: flush any buffered caller fragments before
+                    # confirm_pending runs, even if local Silero VAD has not closed the turn yet.
                     await self.emit_fragments(self.turn)
 
     def take_local_turns(self) -> tuple[list[str], str]:

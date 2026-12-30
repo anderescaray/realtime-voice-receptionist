@@ -3,9 +3,11 @@
     caller audio (16 kHz) -> Grok Realtime (hears, thinks, speaks) -> caller (24 kHz)
 
 One full-duplex model runs the turn over a WebSocket (`wss://api.x.ai/v1/realtime`):
-xAI's server-side VAD detects turn boundaries and handles barge-in, while a local Silero
-VAD runs alongside only to anchor latency and local speech segments (same aggregator setup
-as `app/voice/openai.py`).
+xAI's server-side VAD detects turn boundaries, while `ExternalUserTurnStrategies`
+with `enable_interruptions=True` resolves Grok's speech events into pipeline
+interruptions so buffered `TTSAudioRawFrame` output is flushed and `response.cancel`
+is sent on barge-in. A local Silero VAD runs alongside only to anchor latency and
+local speech segments.
 
 Clinic questions and actions go through `ask_clinic` to the shared Claude brain, preserving
 the exact same clinical rules, hygiene, and recording plumbing as every other voice layer.
@@ -41,26 +43,30 @@ IN_RATE, OUT_RATE = S2S_IN_RATE, S2S_OUT_RATE
 
 
 def checked_endpoint(url: str) -> str:
-    """Validate XAI_REALTIME_URL as a WebSocket URL without echoing credentials."""
+    """Validate XAI_REALTIME_URL as a clean WebSocket URL without echoing credentials."""
     if not url or not url.isascii() or not url.isprintable() or any(c.isspace() for c in url):
         raise ValueError("XAI_REALTIME_URL must be a valid wss:// or ws:// WebSocket URL")
     parsed = urlparse(url)
     if (
         parsed.scheme not in ("wss", "ws")
-        or not parsed.netloc
+        or not parsed.hostname
         or parsed.username
         or parsed.password
+        or parsed.query
+        or parsed.fragment
     ):
         raise ValueError(
-            "XAI_REALTIME_URL must be a wss:// or ws:// URL with a host and no embedded credentials"
+            "XAI_REALTIME_URL must be a wss:// or ws:// URL with a host and no "
+            "query string, fragment, or embedded credentials"
         )
     return url
 
 
 def warm_up() -> None:
-    """Validate xAI credentials and endpoint at server startup without leaking secrets."""
+    """Validate xAI credentials, endpoint, and Anthropic key at startup without leaking secrets."""
     checked_api_key(config.XAI_API_KEY, "XAI_API_KEY")
     checked_endpoint(config.XAI_REALTIME_URL)
+    checked_api_key(config.ANTHROPIC_API_KEY, "ANTHROPIC_API_KEY")
 
 
 class LoggedGrokRealtimeLLMService(GrokRealtimeLLMService):
@@ -106,23 +112,24 @@ def make_context(session: CallSession) -> LLMContext:
 
 
 def make_user_aggregator_params():
-    """Shared S2S aggregator params: model owns turns/barge-in; local VAD anchors latency."""
-    return s2s_user_aggregator_params()
+    """GrokRealtimeLLMService buffers TTSAudioRawFrame and requires pipeline interruptions."""
+    return s2s_user_aggregator_params(enable_interruptions=True)
 
 
 def make_llm(session: CallSession) -> GrokRealtimeLLMService:
     api_key = checked_api_key(config.XAI_API_KEY, "XAI_API_KEY", exc_type=RuntimeError)
     base_url = checked_endpoint(config.XAI_REALTIME_URL)
+    instructions = session.instructions()
     return LoggedGrokRealtimeLLMService(
         session=session,
         api_key=api_key,
         base_url=base_url,
         settings=GrokRealtimeLLMService.Settings(
             model=config.GROK_MODEL,
-            system_instruction=session.instructions(),
+            system_instruction=instructions,
             session_properties=events.SessionProperties(
                 voice=config.GROK_VOICE,
-                instructions=session.instructions(),
+                instructions=instructions,
                 tools=[ask_clinic_tool(session, Brain(session))],
                 turn_detection=events.TurnDetection(type="server_vad", silence_duration_ms=360),
                 audio=events.AudioConfiguration(

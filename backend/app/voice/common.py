@@ -267,11 +267,11 @@ def checked_api_key(key: str, env_name: str, *, exc_type: type[Exception] = Valu
     return key
 
 
-def s2s_user_aggregator_params() -> LLMUserAggregatorParams:
+def s2s_user_aggregator_params(*, enable_interruptions: bool = False) -> LLMUserAggregatorParams:
     """Shared aggregator params for full-duplex realtime S2S models (OpenAI Live, Grok Voice)."""
     return LLMUserAggregatorParams(
         vad_analyzer=SileroVADAnalyzer(),
-        user_turn_strategies=ExternalUserTurnStrategies(enable_interruptions=False),
+        user_turn_strategies=ExternalUserTurnStrategies(enable_interruptions=enable_interruptions),
     )
 
 

@@ -13,16 +13,18 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pipecat.frames.frames import (
     FunctionCallsStartedFrame,
+    LLMContextFrame,
     TranscriptionFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
+from pipecat.services.xai.realtime import events as xai_events
 from pipecat.services.xai.realtime.llm import GrokRealtimeLLMService
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
 from app import config, prompt, server, steady_clock, tools, voice
-from app.voice import clips, common, gemini, grok
+from app.voice import clips, common, gemini, grok, openai
 from app.voice.transcripts import Transcripts
 from scripts import call_costs, voice_bench
 from tests.session_fixtures import build_seeded_db, make_session, read_events
@@ -80,6 +82,14 @@ async def test_gemini_direct_wires_all_clinic_tools_without_ask_clinic(
     assert [d["name"] for d in decls] == expected_names
     assert all(d["behavior"] == "BLOCKING" for d in decls)
 
+    # Zero-argument tools (confirm_pending, discard_pending) must omit `parameters` so
+    # Gemini Developer API's OpenAPI 3.0 validator does not reject empty OBJECT properties.
+    by_name = {d["name"]: d for d in decls}
+    for zero_arg in ("confirm_pending", "discard_pending"):
+        assert "parameters" not in by_name[zero_arg]
+    assert "parameters" in by_name["find_patient"]
+    assert "additionalProperties" not in by_name["find_patient"]["parameters"]
+
     # Verify code-enforced rules stay active through the registered direct handlers:
     # searching urgency without record_triage must refuse with triage_required.
     callback = AsyncMock()
@@ -120,8 +130,9 @@ async def test_gemini_direct_wires_all_clinic_tools_without_ask_clinic(
     session.control.play.assert_awaited_once_with("emergency")
 
 
+@pytest.mark.parametrize("vad_closed", [True, False])
 async def test_gemini_direct_flushes_transcript_fragments_on_direct_tool_call(
-    isolated_env, monkeypatch, tmp_path
+    isolated_env, monkeypatch, tmp_path, vad_closed
 ):
     monkeypatch.setattr(config, "GEMINI_MODE", "direct")
     session = make_session(tmp_path, voice="gemini")
@@ -133,8 +144,9 @@ async def test_gemini_direct_flushes_transcript_fragments_on_direct_tool_call(
 
     await send(1.0, VADUserStartedSpeakingFrame())
     await send(1.5, TranscriptionFrame("Sí, por favor.", "", ""), FrameDirection.UPSTREAM)
-    await send(1.8, VADUserStoppedSpeakingFrame(stop_secs=0.2))
-    assert session.last_caller_text is None  # still settling
+    if vad_closed:
+        await send(1.8, VADUserStoppedSpeakingFrame(stop_secs=0.2))
+    assert session.last_caller_text is None  # still settling or before Silero VAD closes turn
 
     await send(
         1.9,
@@ -219,6 +231,16 @@ def test_grok_warm_up_rejects_bad_keys_without_leaking(isolated_env, monkeypatch
 
 
 @pytest.mark.parametrize(
+    "key", ["", "sk-ant-secret\n", " sk-ant-secret", "sk-ant-se cret", "sk-ant-secret\t"]
+)
+def test_grok_warm_up_rejects_bad_anthropic_key_without_leaking(isolated_env, monkeypatch, key):
+    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", key)
+    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY") as exc:
+        grok.warm_up()
+    assert "secret" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
     "url",
     [
         "",
@@ -226,6 +248,9 @@ def test_grok_warm_up_rejects_bad_keys_without_leaking(isolated_env, monkeypatch
         "wss://user:secretpass@api.x.ai/v1/realtime",
         "wss://api.x.ai/v1/realtime\n",
         "wss://",
+        "wss://:443/v1/realtime",
+        "wss://api.x.ai/v1/realtime?foo=bar",
+        "wss://api.x.ai/v1/realtime#frag",
     ],
 )
 def test_grok_warm_up_rejects_bad_endpoint_without_leaking(isolated_env, monkeypatch, url):
@@ -235,16 +260,17 @@ def test_grok_warm_up_rejects_bad_endpoint_without_leaking(isolated_env, monkeyp
     assert "secretpass" not in str(exc.value)
 
 
-async def test_server_lifespan_checks_grok_key(isolated_env, monkeypatch):
+@pytest.mark.parametrize("missing_var", ["XAI_API_KEY", "ANTHROPIC_API_KEY"])
+async def test_server_lifespan_checks_grok_keys(isolated_env, monkeypatch, missing_var):
     monkeypatch.setattr(config, "VOICE", "grok")
-    monkeypatch.setattr(config, "XAI_API_KEY", "")
+    monkeypatch.setattr(config, missing_var, "")
     monkeypatch.setattr(clips, "load", Mock())
-    with pytest.raises(ValueError, match="XAI_API_KEY"):
+    with pytest.raises(ValueError, match=missing_var):
         async with server.lifespan(server.app):
-            pytest.fail("started without XAI_API_KEY")
+            pytest.fail(f"started without {missing_var}")
 
 
-async def test_grok_make_llm_configures_service_and_suppresses_auto_greeting(
+async def test_grok_make_llm_configures_service_tools_and_barge_in(
     isolated_env, monkeypatch, tmp_path
 ):
     monkeypatch.setattr(config, "GROK_MODEL", "grok-voice-3")
@@ -269,24 +295,32 @@ async def test_grok_make_llm_configures_service_and_suppresses_auto_greeting(
     assert [t.name for t in sp.tools.standard_tools] == ["ask_clinic"]
     assert llm._websocket is None
 
-    # Initial empty LLMContext (sent by common.run_pipeline on connect) must NOT call
-    # _create_response(), so Grok never talks over the recorded greeting clip.
+    # Processing the initial empty LLMContextFrame registers ask_clinic in llm._functions,
+    # serializes it in session.update, and does NOT trigger _create_response() (no double greeting).
+    sent = []
+
+    async def capture(event):
+        sent.append(event)
+
     llm._create_response = AsyncMock()
-    llm._send_session_update = AsyncMock()
+    monkeypatch.setattr(llm, "send_client_event", capture)
     llm._api_session_ready = True
-    await llm._handle_context(grok.make_context(session), FrameDirection.DOWNSTREAM)
+    await llm.process_frame(LLMContextFrame(grok.make_context(session)), FrameDirection.DOWNSTREAM)
     llm._create_response.assert_not_awaited()
-    llm._send_session_update.assert_awaited_once()
-    assert llm._context is not None
+    assert "ask_clinic" in llm._functions
+    assert len(sent) == 1 and isinstance(sent[0], xai_events.SessionUpdateEvent)
+    assert [t["name"] for t in sent[0].session.tools] == ["ask_clinic"]
 
-    # Aggregator params reuse the shared S2S full-duplex configuration.
-    params = grok.make_user_aggregator_params()
-    assert isinstance(params.user_turn_strategies, ExternalUserTurnStrategies)
-    assert params.user_turn_strategies.enable_interruptions is False
-    assert params.vad_analyzer is not None
+    # Grok enables barge-in interruptions (flushing buffered TTSAudioRawFrame and sending
+    # response.cancel), while OpenAI Live keeps interruptions disabled.
+    grok_params = grok.make_user_aggregator_params()
+    assert isinstance(grok_params.user_turn_strategies, ExternalUserTurnStrategies)
+    assert grok_params.user_turn_strategies.enable_interruptions is True
+    assert grok_params.vad_analyzer is not None
+    assert openai.make_user_aggregator_params().user_turn_strategies.enable_interruptions is False
 
 
-async def test_grok_logs_cumulative_live_seconds_and_redacts_secrets(
+async def test_grok_logs_cumulative_live_seconds_on_response_done_and_disconnect(
     isolated_env, monkeypatch, tmp_path
 ):
     session = make_session(tmp_path, voice="grok")
@@ -295,13 +329,25 @@ async def test_grok_logs_cumulative_live_seconds_and_redacts_secrets(
     assert common.provider_name(llm) == "xai"
     assert "xai-mysecretkey999" not in common._redact_secrets("auth failed: xai-mysecretkey999")
 
+    # ResponseDone triggers cumulative live_seconds logging.
     session.elapsed = lambda: 42.34
-    llm._log_live_seconds()
+    evt = xai_events.ResponseDone(
+        event_id="ev-1",
+        type="response.done",
+        response=xai_events.Response(
+            id="r1", object="realtime.response", status="completed", output=[]
+        ),
+    )
+    await llm._handle_evt_response_done(evt)
+
+    # Disconnect with active websocket logs final cumulative live_seconds.
+    session.elapsed = lambda: 88.76
+    llm._websocket = AsyncMock()
+    await llm._disconnect()
+
     usage = [e for e in read_events(session) if e["kind"] == "usage"]
-    assert len(usage) == 1
-    assert usage[0]["service"] == "s2s"
-    assert usage[0]["model"] == "grok-voice-latest"
-    assert usage[0]["live_seconds"] == 42.3
+    assert [u["live_seconds"] for u in usage] == [42.3, 88.8]
+    assert all(u["service"] == "s2s" and u["model"] == "grok-voice-latest" for u in usage)
 
 
 async def test_grok_voice_config_and_health(isolated_env, monkeypatch, tmp_path):
@@ -460,6 +506,44 @@ def test_call_costs_prices_grok_and_separates_all_bakeoff_groups(tmp_path, capsy
     assert rc.s2s_usd == pytest.approx(0.12)
     assert rc.unpriced == set()
     assert rc.input_tokens == 500 and rc.output_tokens == 200
+
+    # Grok call-duration floor (when last live_seconds event was lost at hang-up).
+    floor_log = _write_log(
+        tmp_path / "grok_floor.jsonl",
+        [
+            {"t": 0, "kind": "voice_config", "voice": "grok", "s2s": "grok-voice-3"},
+            {
+                "t": 10,
+                "kind": "usage",
+                "service": "s2s",
+                "model": "grok-voice-3",
+                "live_seconds": 10,
+            },
+            {"t": 60, "kind": "call_ended", "duration_secs": 60.0},
+        ],
+    )
+    rf = call_costs.report(floor_log)
+    assert rf.s2s_usd == pytest.approx(0.08)
+    assert rf.unpriced == set()
+
+    # Unknown Grok model is flagged as unpriced.
+    unknown_log = _write_log(
+        tmp_path / "grok_unknown.jsonl",
+        [
+            {"t": 0, "kind": "voice_config", "voice": "grok", "s2s": "grok-voice-99"},
+            {
+                "t": 30,
+                "kind": "usage",
+                "service": "s2s",
+                "model": "grok-voice-99",
+                "live_seconds": 30,
+            },
+            {"t": 30, "kind": "call_ended", "duration_secs": 30.0},
+        ],
+    )
+    ru = call_costs.report(unknown_log)
+    assert ru.s2s_usd == 0.0
+    assert ru.unpriced == {"grok-voice-99"}
 
     # All four bake-off candidates appear as separate columns in group_table.
     table = "\n".join(call_costs.group_table([ra, rb, rc, rd]))

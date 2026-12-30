@@ -83,12 +83,14 @@ async def test_none(monkeypatch, tmp_path):
     [
         ("openai", "OPENAI_VOICE", "make_llm", "openai"),
         ("gemini", "GEMINI_VOICE", "make_llm", "gemini"),
+        ("grok", "GROK_VOICE", "make_llm", "grok"),
         ("cascade", "KOKORO_VOICE", "make_stt", "kokoro"),
     ],
 )
 async def test_voice_config(monkeypatch, tmp_path, layer, setting, factory, prefix):
     module = voice.load(layer)
     monkeypatch.setattr(config, "CASCADE_TTS", "kokoro")
+    monkeypatch.setattr(config, "GEMINI_MODE", "brain")
     monkeypatch.setattr(config, "CLIPS_VOICE_SET", "")
     monkeypatch.setattr(config, setting, "TestVoice")
     # Stop at the first provider constructor, before any model or audio is loaded.

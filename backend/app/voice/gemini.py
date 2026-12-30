@@ -19,6 +19,7 @@ as service "s2s". On the Gemini API free tier the call is not billed, and Google
 use what is sent to improve its products: scripted callers only, never patient data.
 """
 
+from pipecat.adapters.llm.services.gemini_live_adapter import GeminiLiveLLMAdapter
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams
@@ -52,6 +53,30 @@ IN_RATE, OUT_RATE = S2S_IN_RATE, S2S_OUT_RATE
 GEMINI_MODES = ("brain", "direct")
 
 
+class ClinicGeminiLiveAdapter(GeminiLiveLLMAdapter):
+    """Omit empty `parameters` on zero-argument tools (e.g. confirm_pending, discard_pending).
+
+    Gemini Developer API's OpenAPI 3.0 schema validator rejects `type: OBJECT` when
+    `properties` is empty (`1007 Invalid argument: parameters.properties: should be non-empty`).
+    """
+
+    def to_provider_tools_format(self, tools_schema):
+        converted = super().to_provider_tools_format(tools_schema)
+        for entry in converted:
+            declarations = entry.get("function_declarations") if isinstance(entry, dict) else None
+            if not isinstance(declarations, list):
+                continue
+            for decl in declarations:
+                params = decl.get("parameters") if isinstance(decl, dict) else None
+                if isinstance(params, dict) and not params.get("properties"):
+                    decl.pop("parameters", None)
+        return converted
+
+
+class ClinicGeminiLiveLLMService(GeminiLiveLLMService):
+    adapter_class = ClinicGeminiLiveAdapter
+
+
 def gemini_mode() -> str:
     mode = config.GEMINI_MODE
     if mode not in GEMINI_MODES:
@@ -76,7 +101,7 @@ def make_tools(session: CallSession):
 def make_llm(session: CallSession) -> GeminiLiveLLMService:
     gemini_mode()
     api_key = checked_api_key(config.GOOGLE_API_KEY, "GOOGLE_API_KEY", exc_type=RuntimeError)
-    return GeminiLiveLLMService(
+    return ClinicGeminiLiveLLMService(
         api_key=api_key,
         inference_on_context_initialization=False,
         tools=make_tools(session),
