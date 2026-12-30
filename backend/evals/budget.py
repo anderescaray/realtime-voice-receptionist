@@ -5,7 +5,7 @@ import math
 
 from scripts.call_costs import LLM_PER_MTOK
 
-RATES = {**LLM_PER_MTOK, "claude-sonnet-5-5": (2, 10, 0.10, 2.5)}
+RATES = dict(LLM_PER_MTOK)
 
 
 class BudgetExceeded(RuntimeError):

@@ -87,7 +87,12 @@ async def simulate(
         tracker = redflags.RedFlagTracker()
         await session.control.play("greeting")
         for _ in range(scenario["max_turns"]):
-            turn = await next_turn(caller, scenario, transcript(events(session.log_path)))
+            try:
+                turn = await next_turn(caller, scenario, transcript(events(session.log_path)))
+            finally:
+                pop_usage = getattr(caller, "pop_usage", None)
+                if callable(pop_usage) and (caller_usage := pop_usage()) is not None:
+                    session.log("usage", service="eval_caller", **caller_usage)
             if turn is None:
                 session.log("caller_hung_up")
                 break
