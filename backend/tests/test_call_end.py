@@ -147,6 +147,7 @@ async def test_a_voice_that_fails_at_the_start_hangs_up(quick, peer, tmp_path, m
 async def browser(quick, tmp_path, monkeypatch):
     """A real local peer, and `start()` to make its call through /api/offer."""
     monkeypatch.setattr(config, "CALLS_DIR", tmp_path)
+    monkeypatch.setattr(config, "CLINIC_DB", build_seeded_db(tmp_path))
     monkeypatch.setattr(config, "VOICE", "none")
     monkeypatch.setattr(config, "TURNSTILE_DISABLED", True)
     monkeypatch.setattr(server, "limit", server.admission.DailyLimit())

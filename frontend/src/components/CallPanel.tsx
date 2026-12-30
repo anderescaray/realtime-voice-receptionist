@@ -53,6 +53,39 @@ export function CallPanel({
 }: CallPanelProps) {
   const [understood, setUnderstood] = useState(false);
   const [phase, setPhase] = useState<CallPhase>("idle");
+  const [receipt, setReceipt] = useState<string>();
+  const [review, setReview] = useState<string>();
+  useEffect(() => {
+    if (!receipt || phase !== "ended") return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    let remaining = 90;
+    async function collect() {
+      try {
+        const response = await fetch("/api/review-link", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ receipt }),
+          signal,
+        });
+        if (response.ok) {
+          const { path } = await response.json();
+          if (!signal.aborted && /^\/r\/[a-zA-Z0-9_-]{43}$/.test(path)) setReview(path);
+          return;
+        }
+      } catch {
+        if (signal.aborted) return;
+      }
+      if (!signal.aborted && --remaining) timer = window.setTimeout(collect, 1000);
+      else if (!signal.aborted) setReview("");
+    }
+    timer = window.setTimeout(collect, 0);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [phase, receipt]);
   const [statusDetail, setStatusDetail] = useState<string | undefined>();
   const [callerLevel, setCallerLevel] = useState(0);
   const [agentLevel, setAgentLevel] = useState(0);
@@ -68,8 +101,7 @@ export function CallPanel({
   const liveSinceRef = useRef<number | null>(null);
 
   const hasMedia =
-    typeof navigator !== "undefined" &&
-    typeof navigator.mediaDevices?.getUserMedia === "function";
+    typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function";
 
   const stopMeters = useCallback(() => {
     if (rafRef.current !== null) {
@@ -125,6 +157,8 @@ export function CallPanel({
 
   useEffect(() => {
     hangUp();
+    setReceipt(undefined);
+    setReview(undefined);
     setPhase("idle");
     setStatusDetail(undefined);
     setElapsedSec(0);
@@ -158,22 +192,36 @@ export function CallPanel({
     setProof(null);
     setFailed(false);
     if (inCall) return;
-    return mountChallenge(challenge.current!, lang, (token) => {
-      setProof(token);
-      setFailed(false);
-    }, () => {
-      setProof(null);
-      setFailed(true);
-    });
+    return mountChallenge(
+      challenge.current!,
+      lang,
+      (token) => {
+        setProof(token);
+        setFailed(false);
+      },
+      () => {
+        setProof(null);
+        setFailed(true);
+      },
+    );
   }, [inCall, lang]);
 
   const retention = retentionLine(lang, reviewDays);
 
   const startCall = async () => {
-    if (proof === null || !understood || !hasMedia || phase === "live" || phase === "connecting" || phase === "requesting-mic") {
+    if (
+      proof === null ||
+      !understood ||
+      !hasMedia ||
+      phase === "live" ||
+      phase === "connecting" ||
+      phase === "requesting-mic"
+    ) {
       return;
     }
     hangUp();
+    setReceipt(undefined);
+    setReview(undefined);
     const token = bumpAttempt();
     setElapsedSec(0);
     setNeedsAudioTap(false);
@@ -193,6 +241,9 @@ export function CallPanel({
         getUserMedia: (c) => navigator.mediaDevices.getUserMedia(c),
         RTCPeerConnection: window.RTCPeerConnection,
         fetch: window.fetch.bind(window),
+      },
+      onReceipt: (receipt) => {
+        if (token === attemptRef.current) setReceipt(receipt);
       },
       onHandle: (session) => {
         if (token !== attemptRef.current) return;
@@ -249,12 +300,7 @@ export function CallPanel({
 
   return (
     <section className="call-panel" aria-labelledby="call-panel-heading">
-      <h2
-        id="call-panel-heading"
-        className="visually-hidden"
-        tabIndex={-1}
-        ref={headingRef}
-      >
+      <h2 id="call-panel-heading" className="visually-hidden" tabIndex={-1} ref={headingRef}>
         {t(lang, "callTalk")}
       </h2>
 
@@ -321,6 +367,25 @@ export function CallPanel({
         </button>
       ) : null}
 
+      {phase === "ended" && receipt && (
+        <p role="status">
+          {review ? (
+            <a href={review} target="_blank" rel="noreferrer">
+              {lang === "es" ? "Revisar esta llamada" : "Review this call"}
+            </a>
+          ) : review === "" ? (
+            lang === "es" ? (
+              "Enlace no disponible"
+            ) : (
+              "Link unavailable"
+            )
+          ) : lang === "es" ? (
+            "Preparando enlace…"
+          ) : (
+            "Preparing link…"
+          )}
+        </p>
+      )}
       <p className="call-panel__status" aria-live="polite" data-testid="call-status">
         {statusText}
       </p>
@@ -360,20 +425,18 @@ function NoticeList({
     : t(lang, "callNoticePrivacy");
 
   const privacyLine =
-    studioLink && privacyBody.includes("{studio}") ? (
-      (() => {
-        const [before, after] = privacyBody.split("{studio}");
-        return (
-          <>
-            {before}
-            <a href="#/studio">{t(lang, "navStudio")}</a>
-            {after}
-          </>
-        );
-      })()
-    ) : (
-      privacyBody
-    );
+    studioLink && privacyBody.includes("{studio}")
+      ? (() => {
+          const [before, after] = privacyBody.split("{studio}");
+          return (
+            <>
+              {before}
+              <a href="#/studio">{t(lang, "navStudio")}</a>
+              {after}
+            </>
+          );
+        })()
+      : privacyBody;
 
   return (
     <ul className="call-panel__notice" data-testid="call-notice">

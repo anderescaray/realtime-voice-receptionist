@@ -22,7 +22,7 @@ from typing import Any, Protocol
 
 from loguru import logger
 
-from app import clinic, config, prompt
+from app import clinic, config, prompt, reviews
 from app.negatives import find_negative
 from app.phrases import phrase_text
 from app.readback import check_readback
@@ -254,6 +254,9 @@ class CallSession:
     voice: str = field(default_factory=lambda: config.VOICE, kw_only=True)
     started_monotonic: float = field(default_factory=time.monotonic)
     finished: bool = False
+    public_channel: bool = False
+    review_token: str | None = field(default=None, repr=False)
+    receipt: str | None = field(default=None, repr=False)
     language: str = "es"
     control: CallControlLike | None = None
     # Shielded hand-offs belong to the call even after Pipecat cancels their handlers.
@@ -338,7 +341,10 @@ class CallSession:
             control=control,
             settings=resolved_settings,
             _db_path=resolved_db,
+            public_channel=info.get("channel") in ("browser", "phone"),
         )
+        if session.public_channel:
+            reviews.reserve(session)
         session.log(
             "call_started",
             schema=1,
@@ -1083,7 +1089,11 @@ class CallSession:
                     flags=flags,
                 )
 
-            self.log("call_ended", duration_secs=round(self.elapsed(), 3))
+            try:
+                if self.public_channel:
+                    self.review_token = reviews.issue(self)
+            finally:
+                self.log("call_ended", duration_secs=round(self.elapsed(), 3))
         finally:
             self._closed = True
             if self._db is not None:

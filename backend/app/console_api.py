@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import sqlite3
 import wave
 from contextlib import closing
@@ -21,8 +20,7 @@ from fastapi.responses import FileResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import config
-
-CALL_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+from app.call_log import CALL_ID_RE, _loads, parse_jsonl
 
 OUTCOME_FLAGS = frozenset(
     {
@@ -61,22 +59,6 @@ def _str(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _reject_constant(name: str) -> Any:
-    raise ValueError(f"non-finite number {name}")
-
-
-def _finite_float(text: str) -> float:
-    number = float(text)
-    if not math.isfinite(number):
-        raise ValueError(f"non-finite number {text}")
-    return number
-
-
-def _loads(text: str) -> Any:
-    """json.loads that refuses NaN, Infinity and overflowing floats such as 1e999."""
-    return json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
-
-
 def _instant(iso: str | None) -> float | None:
     """Seconds since the epoch for an ISO timestamp with an offset (or Z), else None."""
     if iso is None:
@@ -113,35 +95,6 @@ def connect_db_ro(db_path: Path) -> sqlite3.Connection:
         raise FileNotFoundError("diary database not available")
     uri = db_path.resolve().as_uri() + "?mode=ro"
     return sqlite3.connect(uri, uri=True)
-
-
-def parse_jsonl(path: Path) -> tuple[list[dict[str, Any]], int]:
-    """Valid events in file order, and how many lines were skipped.
-
-    A call still being written may end with a half line; it is skipped like any
-    other line that is not a JSON object with a numeric `t` and a string `kind`.
-    Raises OSError when the file cannot be read (for example, it was just purged).
-    """
-    events: list[dict[str, Any]] = []
-    bad_lines = 0
-    # Read in one call, so a file removed meanwhile raises instead of looking empty.
-    for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
-        if not line.strip():
-            continue
-        try:
-            obj = _loads(line)
-        except ValueError:
-            bad_lines += 1
-            continue
-        if (
-            not isinstance(obj, dict)
-            or not isinstance(obj.get("t"), (int, float))
-            or not isinstance(obj.get("kind"), str)
-        ):
-            bad_lines += 1
-            continue
-        events.append(obj)
-    return events, bad_lines
 
 
 def list_call_files(calls_dir: Path) -> list[Path]:
