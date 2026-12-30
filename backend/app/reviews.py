@@ -1,11 +1,13 @@
 """Single-call capabilities. Never serialize a session or raw log event."""
 
 import hashlib
+import os
 import re
 import secrets
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 
+import anyio
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -26,12 +28,31 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def reserve(session):
+    """Make expiry durable before logging any public call, even if finish fails."""
+    if not session.db_path.is_file():
+        raise FileNotFoundError("Seed the clinic database before taking public calls")
+    if not CALL_ID_RE.fullmatch(session.call_id):
+        raise ValueError("Invalid public call identifier")
+    # Random placeholder has no corresponding bearer token.
+    with closing(open_db(session.db_path)) as db:
+        add_review_link(
+            db,
+            call_id=session.call_id,
+            token_sha256=secrets.token_hex(32),
+            expires_utc=datetime.now(UTC) + timedelta(days=config.REVIEW_LINK_DAYS),
+        )
+
+
 def issue(session):
     token = secrets.token_urlsafe(32)
     expires = datetime.now(UTC) + timedelta(days=config.REVIEW_LINK_DAYS)
-    add_review_link(
-        session.db, call_id=session.call_id, token_sha256=digest(token), expires_utc=expires
+    updated = session.db.execute(
+        "UPDATE review_links SET token_sha256=?, expires_utc=? WHERE call_id=?",
+        (digest(token), utc_text(expires), session.call_id),
     )
+    if not updated.rowcount:
+        raise RuntimeError("Missing review expiry reservation")
     session.log("review_link_created", expires_at=utc_text(expires))
     return token
 
@@ -142,6 +163,27 @@ def review(token: str, request: Request):
     )
 
 
+class RecordingResponse(FileResponse):
+    """Pin the recording before sending headers, retaining Starlette range support."""
+
+    @asynccontextmanager
+    async def _open_file(self):
+        yield self.stream
+
+    async def __call__(self, scope, receive, send):
+        try:
+            self.stream = await anyio.open_file(self.path, "rb")
+        except FileNotFoundError:
+            raise HTTPException(404, headers=PRIVATE) from None
+        async with self.stream:
+            self.stat_result = os.fstat(self.stream.fileno())
+            self.set_stat_headers(self.stat_result)
+            # pathsend would reopen a path which the purge may have unlinked.
+            extensions = dict(scope.get("extensions", {}))
+            extensions.pop("http.response.pathsend", None)
+            await super().__call__(scope | {"extensions": extensions}, receive, send)
+
+
 @router.get("/r/{token}/audio")
 def audio(token: str, request: Request):
     if request.query_params:
@@ -149,4 +191,4 @@ def audio(token: str, request: Request):
     path = recording(resolve(token))
     if not path:
         raise HTTPException(404, headers=PRIVATE)
-    return FileResponse(path, media_type="audio/wav", headers=PRIVATE)
+    return RecordingResponse(path, media_type="audio/wav", headers=PRIVATE)

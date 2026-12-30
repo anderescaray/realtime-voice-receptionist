@@ -343,6 +343,8 @@ class CallSession:
             _db_path=resolved_db,
             public_channel=info.get("channel") in ("browser", "phone"),
         )
+        if session.public_channel:
+            reviews.reserve(session)
         session.log(
             "call_started",
             schema=1,
@@ -1087,9 +1089,11 @@ class CallSession:
                     flags=flags,
                 )
 
-            if self.public_channel:
-                self.review_token = reviews.issue(self)
-            self.log("call_ended", duration_secs=round(self.elapsed(), 3))
+            try:
+                if self.public_channel:
+                    self.review_token = reviews.issue(self)
+            finally:
+                self.log("call_ended", duration_secs=round(self.elapsed(), 3))
         finally:
             self._closed = True
             if self._db is not None:

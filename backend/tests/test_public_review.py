@@ -1,10 +1,14 @@
+import asyncio
 import secrets
+import sqlite3
 from contextlib import closing
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
-from app import config, server
+from app import admission, config, reviews, server
 from app.reviews import digest
 from app.session import CallSession
 from engine.store import open_db
@@ -120,3 +124,79 @@ async def test_pickup_once(monkeypatch):
             assert response.status_code == status
             if status == 200:
                 assert response.json() == {"path": "/r/token"}
+
+
+def test_reserve_before_logging_and_finish_failure(clinic, monkeypatch):
+    with pytest.raises(FileNotFoundError):
+        CallSession.start(channel="browser", db_path=clinic / "missing.db")
+    assert not list(config.CALLS_DIR.glob("*.jsonl"))
+    s = CallSession.start(channel="browser")
+    monkeypatch.setattr(reviews, "issue", Mock(side_effect=sqlite3.OperationalError("locked")))
+    with pytest.raises(sqlite3.OperationalError):
+        s.finish()
+    assert "call_ended" in s.log_path.read_text() and s.review_token is None
+    with closing(open_db(config.CLINIC_DB)) as db:
+        assert (
+            db.execute(
+                "UPDATE review_links SET expires_utc='2000' WHERE call_id=?", (s.call_id,)
+            ).rowcount
+            == 1
+        )
+    purge()
+    assert not s.log_path.exists()
+
+
+def test_purge_retries_failed_file_and_continues(clinic, monkeypatch):
+    a, b = sorted([finished("browser", "a"), finished("browser", "b")], key=lambda s: s.call_id)
+    with closing(open_db(config.CLINIC_DB)) as db:
+        db.execute("UPDATE review_links SET expires_utc='2000'")
+    unlink = Path.unlink
+
+    def fail(path, **kwargs):
+        if path.name == a.call_id + ".wav":
+            raise PermissionError
+        unlink(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail)
+        assert purge() == 1
+    assert not list(clinic.rglob(f"*{b.call_id}*"))
+    assert purge() == 0
+    assert not list(clinic.rglob(f"*{a.call_id}*"))
+
+
+async def test_audio_deleted_between_lookup_and_stream(clinic, monkeypatch):
+    s = finished("browser", "data")
+    original = reviews.recording
+
+    def remove(cid):
+        path = original(cid)
+        path.unlink()
+        return path
+
+    monkeypatch.setattr(reviews, "recording", remove)
+    async with client() as c:
+        assert (await c.get(f"/r/{s.review_token}/audio")).status_code == 404
+
+
+async def test_offer_through_pickup(clinic, monkeypatch):
+    async def accept(request, connected):
+        await connected(Mock(pc_id="peer"))
+        return {"pc_id": "peer"}
+
+    monkeypatch.setattr(server.webrtc, "handle_web_request", accept)
+    monkeypatch.setattr(config, "TURNSTILE_DISABLED", True)
+    monkeypatch.setattr(config, "VOICE", "none")
+    monkeypatch.setattr(server, "SmallWebRTCTransport", Mock())
+    monkeypatch.setattr(server, "hang_up", AsyncMock())
+    monkeypatch.setattr(server.voice, "run_call", AsyncMock())
+    monkeypatch.setattr(server, "limit", admission.DailyLimit())
+    monkeypatch.setattr(server, "attempts", admission.AttemptLimit())
+    monkeypatch.setattr(server, "TASKS", set())
+    async with client() as c:
+        offer = await c.post("/api/offer", json={"type": "offer", "sdp": "demo"})
+        receipt = offer.json()["receipt"]
+        await asyncio.gather(*server.TASKS)
+        link = await c.post("/api/review-link", json={"receipt": receipt})
+        assert (await c.get(link.json()["path"])).status_code == 200
+        assert (await c.post("/api/review-link", json={"receipt": receipt})).status_code == 404

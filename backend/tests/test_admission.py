@@ -1,4 +1,6 @@
 import asyncio
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
@@ -22,6 +24,9 @@ def verifier(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "TRUSTED_PROXIES", {"127.0.0.1", "::1"})
     monkeypatch.setattr(config, "CALLS_PER_VISITOR_PER_DAY", 1)
     monkeypatch.setattr(config, "CALLS_DIR", tmp_path)
+    monkeypatch.setattr(config, "CLINIC_DB", tmp_path / "clinic.db")
+    with closing(sqlite3.connect(config.CLINIC_DB)) as db:
+        db.executescript((config.ROOT / "backend/engine/schema.sql").read_text())
     monkeypatch.setattr(server, "limit", admission.DailyLimit(lambda: NOW))
     monkeypatch.setattr(server, "attempts", admission.AttemptLimit())
     monkeypatch.setattr(config, "CALL_ATTEMPTS_PER_MINUTE", 10)
