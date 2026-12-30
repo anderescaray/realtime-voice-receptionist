@@ -94,10 +94,12 @@ class Brain:
         self._read_key = None
         self._staged: Readback | None = None
         self._last_request = None
+        self.last_error: Exception | None = None
         self.undelivered = weakref.WeakSet()
 
     async def ask(self, request: str, language: str) -> dict:
         start = self.session.elapsed()
+        self.last_error = None
         try:
             self.session.log("brain_request", request=request, language=language)
             async with asyncio.timeout(config.BRAIN_TIMEOUT_SECS), self._lock:
@@ -107,6 +109,7 @@ class Brain:
                     self._read_key = pending.operation_key
                 self._last_request = asyncio.current_task()
         except Exception as exc:
+            self.last_error = exc
             result = unavailable(self.session, language, exc)
         with suppress(Exception):
             self.session.log("brain_reply", secs=round(self.session.elapsed() - start, 3), **result)

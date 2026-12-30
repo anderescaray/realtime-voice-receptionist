@@ -25,6 +25,14 @@ from pipecat.processors.frame_processor import FrameDirection
 
 from app import config
 from app.voice import clips
+from app.voice.hygiene import (
+    Action,
+    CallHygiene,
+    EndCall,
+    LogEvent,
+    Nudge,
+    PlayPhrase,
+)
 from app.voice.transcripts import Transcripts
 
 DIARY = re.compile(
@@ -96,6 +104,9 @@ class CallControl(BaseObserver):
         self._active: list[str] = []
         self.transcripts: Transcripts | None = None
         self.session = None
+        self.output = None
+        self.context = None
+        self.worker = None
         self.playout = None
         self.ending_audio = False
         self.playing: dict[int, Playback] = {}
@@ -108,14 +119,41 @@ class CallControl(BaseObserver):
         self.goodbye_at = None
         self.warned = False
         self.cascade_wait = None
-        self.supports_nudge = False
+        self.hygiene = CallHygiene(supports_nudge=False)
         self.on_reply = None  # called once the last hand-off's reply is heard
+
+    @property
+    def supports_nudge(self) -> bool:
+        return self.hygiene.supports_nudge
+
+    @supports_nudge.setter
+    def supports_nudge(self, value: bool) -> None:
+        self.hygiene.supports_nudge = bool(value)
 
     def bind(self, session, output, context, worker, transcripts):
         self.session, self.output, self.context = session, output, context
         self.worker, self.transcripts = worker, transcripts
         self.voice_set = clips.active_set(session.voice)
-        self.supports_nudge = session.voice == "cascade"
+        self.hygiene = CallHygiene(supports_nudge=session.voice == "cascade")
+
+    def _emit_logs(self, actions: list[Action]) -> None:
+        if self.session is None:
+            return
+        for action in actions:
+            if isinstance(action, LogEvent):
+                self.session.log(action.kind, **action.fields)
+
+    async def _run_actions(self, actions: list[Action]) -> None:
+        for action in actions:
+            if isinstance(action, LogEvent):
+                if self.session is not None:
+                    self.session.log(action.kind, **action.fields)
+            elif isinstance(action, PlayPhrase):
+                await self.play(action.phrase_id)
+            elif isinstance(action, Nudge):
+                await self.nudge()
+            elif isinstance(action, EndCall):
+                await self.end(action.phrase_id, immediate=action.immediate)
 
     @property
     def is_busy(self) -> bool:
@@ -124,10 +162,16 @@ class CallControl(BaseObserver):
     @contextmanager
     def busy(self, reason: str):
         self._active.append(reason)
+        if self.session is not None:
+            self.hygiene.on_busy_started(self.session.elapsed())
         try:
             yield
         finally:
             self._active.remove(reason)
+            if self.session is not None:
+                self.hygiene.on_busy_ended(
+                    self.session.elapsed(), goodbye_pending=self.goodbye_at is not None
+                )
 
     def choose_hold(self, request: str) -> str:
         # Keep the diary line for schedule enquiries. Rotate even if two
@@ -183,6 +227,9 @@ class CallControl(BaseObserver):
         except BaseException:
             self.playing.pop(marker.id, None)
             raise
+        self._emit_logs(
+            self.hygiene.on_agent_audio_started(now, is_phrase=True, phrase_id=phrase_id)
+        )
         self.transcripts.agent.append((now, clip.text))
 
     def played(self, playback):
@@ -210,12 +257,29 @@ class CallControl(BaseObserver):
             and self.session.can_say_goodbye()
         ):
             self.goodbye_at = self.session.elapsed() + config.HANGUP_GRACE_SECS
+            self.hygiene.idle_deadline = None
 
-    def caller_said(self, text):
+    def caller_said(self, text: str, *, echo: bool = False):
+        if echo:
+            return
         if self.playout:
             self.playout.caller_said(text)
         if not GOODBYE.search(text):
             self.goodbye_at = None
+        if self.session is not None:
+            self._emit_logs(self.hygiene.on_caller_transcript(self.session.elapsed(), echo=False))
+
+    def transcript_missing(self, speech_end: float) -> None:
+        if self.session is not None:
+            self._emit_logs(
+                self.hygiene.on_transcript_missing(self.session.elapsed(), speech_end=speech_end)
+            )
+
+    def on_model_audio(self) -> None:
+        if self.session is not None and not self.closing:
+            self._emit_logs(
+                self.hygiene.on_agent_audio_started(self.session.elapsed(), is_phrase=False)
+            )
 
     async def on_push_frame(self, data: FramePushed):
         if not data.first_push:
@@ -226,6 +290,10 @@ class CallControl(BaseObserver):
             self.played(playback)
             if playback.phrase == "greeting" and self.playout:
                 await self.playout.release()
+            if not self.playing and not self.bot:
+                self.hygiene.on_agent_audio_ended(
+                    self.session.elapsed(), goodbye_pending=self.goodbye_at is not None
+                )
         elif isinstance(frame, ReplyStarted):
             if self.on_reply is frame.on_reply:
                 self.on_reply()
@@ -235,10 +303,17 @@ class CallControl(BaseObserver):
             self.bot = True
             if not self.playing:
                 self.expect_reply_until = 0
+                self._emit_logs(
+                    self.hygiene.on_agent_audio_started(self.session.elapsed(), is_phrase=False)
+                )
             if self.cascade_wait:
                 self.cascade_wait.cancel()
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self.bot = False
+            if not self.playing:
+                self.hygiene.on_agent_audio_ended(
+                    self.session.elapsed(), goodbye_pending=self.goodbye_at is not None
+                )
         elif data.direction != FrameDirection.DOWNSTREAM:
             return
         elif isinstance(frame, VADUserStartedSpeakingFrame):
@@ -249,6 +324,9 @@ class CallControl(BaseObserver):
             self.on_reply = None
             self.silence_since = None
             self.expect_reply_until = 0
+            now = self.session.elapsed()
+            onset = max(0.0, round(now - frame.start_secs, 3))
+            self.hygiene.on_caller_speech_started(now, speech_start=onset)
             if any(p.phrase not in clips.PROTECTED for p in self.playing.values()):
                 await self.output.queue_frame(InterruptionFrame())
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
@@ -280,17 +358,28 @@ class CallControl(BaseObserver):
             or self.session.elapsed() < self.expect_reply_until
         )
 
-    async def end(self, phrase_id: str | None) -> None:
+    async def end(self, phrase_id: str | None, *, immediate: bool = False) -> None:
         if self.closing:
             return
         self.closing = True
+        self.hygiene.mark_closing()
         try:
-            # One full brain request plus its spoken reply. A stuck audio event or a
-            # model that never stops talking must not keep a paid call open.
-            await self.settle(lambda: self.draining, config.BRAIN_TIMEOUT_SECS + DRAIN_SPEECH_SECS)
+            if immediate:
+                # Provider failure or unresponsive voice: let any in-flight save finish,
+                # then play `technical_close` without waiting on a silent model.
+                if self.session is not None and self.session.brain_tasks:
+                    await self.settle(
+                        lambda: bool(self.session.brain_tasks), config.BRAIN_TIMEOUT_SECS
+                    )
+            else:
+                # One full brain request plus its spoken reply. A stuck audio event or a
+                # model that never stops talking must not keep a paid call open.
+                await self.settle(
+                    lambda: self.draining, config.BRAIN_TIMEOUT_SECS + DRAIN_SPEECH_SECS
+                )
             self.playing.clear()  # only entries whose end marker never came
             self.ending_audio = True
-            if phrase_id:
+            if phrase_id and self.output is not None:
                 await self.play(phrase_id)
                 queued = sum(p.clip.seconds for p in self.playing.values())
                 await self.settle(lambda: self.playing, queued + DRAIN_SPEECH_SECS)
@@ -298,8 +387,10 @@ class CallControl(BaseObserver):
         except Exception:
             logger.exception("closing audio failed")
         self.ended = True
-        self.session.log("agent_hung_up", phrase=phrase_id)
-        await self.worker.cancel()
+        if self.session is not None:
+            self.session.log("agent_hung_up", phrase=phrase_id)
+        if self.worker is not None:
+            await self.worker.cancel()
 
     async def settle(self, busy, limit):
         deadline = time.monotonic() + limit
@@ -317,13 +408,19 @@ class CallControl(BaseObserver):
         if remaining <= 0:
             self.session.log("call_cap_reached", secs=config.MAX_CALL_SECS)
             await self.end("cap_close")
-        elif not self.draining and not self.caller:
+            return
+        if not self.draining and not self.caller:
             if self.goodbye_at is not None:
                 if now >= self.goodbye_at:
                     await self.end(None)
+                    return
             elif WARNING_MIN_SECS < remaining <= 30 and not self.warned:
                 self.warned = True
                 await self.play("cap_warning")
+                return
+        actions = self.hygiene.tick(now, goodbye_pending=self.goodbye_at is not None)
+        if actions:
+            await self._run_actions(actions)
 
     async def watch(self):
         while not self.closing:
@@ -335,7 +432,7 @@ class CallControl(BaseObserver):
             await asyncio.sleep(0.05)
 
     async def nudge(self) -> None:
-        if self.supports_nudge:
+        if self.supports_nudge and self.worker is not None:
             await self.worker.queue_frame(LLMRunFrame())
 
     async def close(self):

@@ -47,6 +47,7 @@ class Transcripts(BaseObserver):
         super().__init__()
         self.session = session
         self.on_caller = None
+        self.on_missing = None
         self.open_segments: list[Turn] = []
         self.tracker = redflags.RedFlagTracker()
         self._local: list[tuple[Turn, str]] = []
@@ -219,6 +220,8 @@ class Transcripts(BaseObserver):
                 speech=turn.speech,
                 waited_secs=round(self.session.elapsed() - turn.end, 3),
             )
+            if self.on_missing:
+                self.on_missing(turn.end)
 
     async def caller(self, turn, text, language, now):
         if turn in self.open_segments:
