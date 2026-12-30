@@ -99,6 +99,8 @@ class ModelPlayout(FrameProcessor):
             else:
                 for queued in self.pending:
                     await self.mark_reply(queued)
+                    if isinstance(queued, OutputAudioRawFrame) and not is_silence(queued.audio):
+                        self.control.on_model_audio()
                     await self.push_frame(queued)
             self.pending.clear()
             return
@@ -111,4 +113,6 @@ class ModelPlayout(FrameProcessor):
                 self.pending.append(frame)
                 return
             await self.mark_reply(frame)
+            if isinstance(frame, OutputAudioRawFrame) and not is_silence(frame.audio):
+                self.control.on_model_audio()
         await self.push_frame(frame, direction)
