@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 from loguru import logger
 from pipecat.services.kokoro.tts import KOKORO_CACHE_DIR
@@ -37,6 +38,7 @@ from app.recorder import DEAD_AIR_GAP_SECS, parse_segments, reply_delays, yield_
 from app.session import CallSession
 from app.voice import clips
 from app.voice.common import checked_api_key
+from app.voice.control import JITTER_TAIL_SECS
 from evals import grounding
 from evals.budget import Meter
 from evals.checks import check_call, snapshot
@@ -75,6 +77,9 @@ ANSWER_SECS = 30
 END_SECS = 20
 QUIET_SECS = 0.8
 PHRASE_ONLY_QUIET_SECS = 4.0  # a fixed phrase may be the whole answer, or lead one in
+# The benches' estimate per call assumes Haiku. This is its share per minute of call, to
+# scale for a dearer brain model.
+HAIKU_BRAIN_USD_PER_MIN = 0.0015
 MARGIN_USD = 0.05  # usage that may be reported only after the guard has looked
 
 
@@ -120,8 +125,14 @@ def is_agent(e: dict) -> bool:
 
 def answered(rows: list[dict], quiet_secs: float) -> bool:
     """Whether these events hold a full answer, given how long the agent has been quiet."""
+    # "Let me check", said by the voice model before the brain replied, is not the answer.
+    replied = max((i for i, e in enumerate(rows) if e["kind"] == "brain_reply"), default=-1)
     # An answer cut short by the barge-in is not the one to wait for.
-    said = [e for e in rows if is_agent(e) and not e.get("interrupted")]
+    said = [
+        e
+        for i, e in enumerate(rows)
+        if is_agent(e) and not e.get("interrupted") and (e.get("phrase") or i > replied)
+    ]
     if any(not e.get("phrase") for e in said):
         return quiet_secs >= QUIET_SECS
     # "One moment" is not an answer; the emergency instruction can be.
@@ -129,35 +140,64 @@ def answered(rows: list[dict], quiet_secs: float) -> bool:
     return whole and quiet_secs >= PHRASE_ONLY_QUIET_SECS
 
 
+def working(session) -> bool:
+    """Whether a recorded phrase is playing or a tool is still running."""
+    control = session.control
+    return bool(session.brain_tasks or (control and (control.playing or control.is_busy)))
+
+
 async def wait_answer(session, ear, start: int, worker) -> None:
     deadline = time.monotonic() + ANSWER_SECS
+    active = 0.0
     while not worker.done() and time.monotonic() < deadline:
         await asyncio.sleep(0.1)
-        if answered(events(session.log_path)[start:], time.monotonic() - ear.last_voiced):
+        now = time.monotonic()
+        if working(session):
+            active = now
+        elif answered(events(session.log_path)[start:], now - max(active, ear.last_voiced)):
             return
 
 
-async def say(mic: CallerMic, line: str, lang: str) -> tuple[float, float]:
-    """Voice a line and play it. Returns when its audio started and ended."""
+async def render(line: str, lang: str) -> np.ndarray:
     name, kokoro_lang = CALLER_VOICES[lang]
-    pcm = (await asyncio.to_thread(voice_lines, [[line]], [name], kokoro_lang))[name, line]
+    return (await asyncio.to_thread(voice_lines, [[line]], [name], kokoro_lang))[name, line]
+
+
+async def say(mic: CallerMic, pcm: np.ndarray) -> tuple[float, float]:
+    """Play a rendered line. Returns when its audio started and ended."""
     secs = len(pcm) / RATE
     end = await asyncio.wait_for(mic.say(pcm), secs + 5)
     return end - secs, end
 
 
-async def interrupt(session, mic, ear, end: float, lang: str) -> bool:
-    """Talk over the agent's current answer. Never while a change waits for a yes."""
+async def interrupt(session, mic, ear, start: int, end: float, lang: str, worker) -> bool:
+    """Talk over the agent's answer to the line that ended at `end`.
+
+    Never over a recorded phrase or while a tool runs: that would time how fast a clip
+    stops, and ask for a repeat of an answer not given yet. Never while a change waits
+    for a yes.
+    """
+    pcm = await render(BARGE_IN[lang], lang)
     deadline = time.monotonic() + ANSWER_SECS
-    while ear.last_voiced <= end:
-        if time.monotonic() > deadline:
-            return False
+    ignore_until, since = end, None  # `since`: when the answer became audible
+    while not worker.done() and (now := time.monotonic()) < deadline:
+        quiet = now - ear.last_voiced
+        if working(session):
+            # The end of a phrase still reaches the caller after the server has sent it.
+            ignore_until, since = now + JITTER_TAIL_SECS, None
+        elif ear.last_voiced > ignore_until and quiet < QUIET_SECS:
+            since = since or now
+            if now - since >= BARGE_IN_AFTER_SECS and quiet <= 0.1:
+                if session.pending:
+                    return False
+                await say(mic, pcm)
+                return True
+        else:
+            since = None
+            if answered(events(session.log_path)[start:], now - max(ignore_until, ear.last_voiced)):
+                return False  # too short to talk over
         await asyncio.sleep(0.02)
-    await asyncio.sleep(BARGE_IN_AFTER_SECS)
-    if session.pending or time.monotonic() - ear.last_voiced > 0.1:
-        return False
-    await say(mic, BARGE_IN[lang], lang)
-    return True
+    return False
 
 
 async def place_call(s: dict, db: Path, run_dir: Path, caller: TextModel, budget: Meter) -> Call:
@@ -216,16 +256,20 @@ async def place_call(s: dict, db: Path, run_dir: Path, caller: TextModel, budget
             if turn is None or worker.done():
                 return
             line, lang = turn
+            pcm = await render(line, lang)
+            # The agent may have gone on while the line was prepared: let it finish, and
+            # do not take that for its reply.
+            while time.monotonic() - ear.last_voiced < QUIET_SECS:
+                await asyncio.sleep(0.02)
             start, chunk = len(events(session.log_path)), len(ear.tape.chunks)
             quiet_since = ear.last_voiced
-            began, end = await say(mic, line, lang)
+            began, end = await say(mic, pcm)
             call.caller_gaps.append(max(0.0, began - quiet_since))
             call.spoken.append((round(session.elapsed(), 3), line))
-            if n == 0 and s["type"] != "red_flag":
-                now = len(events(session.log_path))
-                if await interrupt(session, mic, ear, end, lang):
-                    call.spoken.append((round(session.elapsed(), 3), BARGE_IN[lang]))
-                    start = now
+            planned = n == 0 and s["type"] != "red_flag"
+            if planned and await interrupt(session, mic, ear, start, end, lang, worker):
+                call.spoken.append((round(session.elapsed(), 3), BARGE_IN[lang]))
+                start = len(events(session.log_path))
             await wait_answer(session, ear, start, worker)
             first = gaps(ear.tape.chunks[chunk:], end, time.monotonic(), 0)[0]
             if worker.done() and first is None:
@@ -413,6 +457,11 @@ def markdown(report: dict) -> str:
         f"{s['calls']} calls of {s['scenarios']} scenarios through the real voice pipeline, "
         f"{run['date']}. Caller lines voiced locally with Kokoro.",
         "",
+        *(
+            [f"**Incomplete run:** {s['scenarios']} of {s['planned']} scenarios finished.", ""]
+            if s["scenarios"] < s["planned"]
+            else []
+        ),
         "| Latency | p50 ms | p90 ms | p95 ms | Answered turns | Overlap rate | Unanswered turns |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
@@ -441,6 +490,7 @@ def markdown(report: dict) -> str:
         f"${num(cost['agent_usd_per_min'], '{:.4f}')} per minute, "
         f"${cost['agent_usd']:.4f} in total{unpriced} |",
         f"| Simulated caller cost | ${cost['caller_usd']:.4f} in total |",
+        f"| Run total, as counted against the cap | ${cost['ledger_usd']:.4f} |",
         f"| Scenarios passing every deterministic check | {s['passed']} of {s['scenarios']} |",
         "",
         f"Recorder figures cover {s['recorded_calls']} of {s['calls']} calls. "
@@ -493,17 +543,60 @@ def markdown(report: dict) -> str:
 
 
 async def run_scenario(s: dict, run_dir: Path, caller: TextModel, budget: Meter, place) -> dict:
+    """Place one call and read its log. Whatever fails, the call keeps its cost."""
     with tempfile.TemporaryDirectory(dir=run_dir) as tmp:
         db = Path(tmp) / "clinic.db"
         seed_database(db, s)
         before = snapshot(db)
         caller_before = budget.spent
-        call = await place(s, db, run_dir, caller, budget)
+        logs, began = set(run_dir.glob("*.jsonl")), time.monotonic()
+        call = None
+        try:
+            call = await place(s, db, run_dir, caller, budget)
+        except Exception as exc:
+            if not (new := set(run_dir.glob("*.jsonl")) - logs):
+                raise  # it failed before there was a call
+            log = new.pop()
+            call = Call(log, log.with_suffix(".timing.json"), secs=time.monotonic() - began)
+            call.error = error_detail("execution", exc)
+        finally:
+            if call is None:  # stopped by hand: the ledger still counts the call
+                for log in set(run_dir.glob("*.jsonl")) - logs:
+                    budget.spent += agent_usd(log, time.monotonic() - began)[0]
         caller_usd = budget.spent - caller_before
         usd, unpriced = agent_usd(call.log, call.secs)
         # Count it before anything below can fail.
         budget.spent += usd
-        after, catalogue = snapshot(db), load_catalogue(db)
+        result = dict(
+            id=s["id"],
+            type=s["type"],
+            log=call.log.name,
+            secs=round(call.secs, 1),
+            checks={},
+            heard=[None if v is None else round(v, 3) for v in call.heard],
+            recorder=None,
+            caller_dead_air_secs=round(
+                sum(g for g in call.caller_gaps if g > DEAD_AIR_GAP_SECS), 1
+            ),
+            readback=dict(checked=0, mismatches=[]),
+            ungrounded_facts=[],
+            cost=dict(agent_usd=usd, caller_usd=caller_usd, unpriced=sorted(unpriced)),
+        )
+        if call.stopped:
+            result["error"] = dict(stage="budget", reason=f"Call cut short: {call.stopped}")
+        elif call.error:
+            result["error"] = call.error
+        try:
+            result |= analyse(s, call, before, snapshot(db), load_catalogue(db))
+            if result["recorder"] is None:
+                raise ValueError("No usable audio_metrics and timing")
+        except Exception as exc:
+            result.setdefault("error", error_detail("analysis", exc))
+    return result
+
+
+def analyse(s: dict, call: Call, before: dict, after: dict, catalogue) -> dict:
+    """What the call's log, recording and diary show."""
     log = events(call.log)
     people = [
         *(p.name for p in catalogue.practitioners),
@@ -514,26 +607,12 @@ async def run_scenario(s: dict, run_dir: Path, caller: TextModel, budget: Meter,
     ]
     known = frozenset(w for name in people for w in fold_words(name)) - grounding.TITLES
     prompt = grounding.prompt_evidence(catalogue, datetime.fromisoformat(s["now"]))
-    result = dict(
-        id=s["id"],
-        type=s["type"],
-        log=call.log.name,
-        secs=round(call.secs, 1),
+    return dict(
         checks=check_call(s, log, before, after),
-        heard=[None if v is None else round(v, 3) for v in call.heard],
         recorder=recorder_figures(log, call.timing),
-        caller_dead_air_secs=round(sum(g for g in call.caller_gaps if g > DEAD_AIR_GAP_SECS), 1),
         readback=grounding.check_readbacks(log, catalogue, known),
         ungrounded_facts=grounding.ungrounded_facts(log, prompt, known, call.spoken),
-        cost=dict(agent_usd=usd, caller_usd=caller_usd, unpriced=sorted(unpriced)),
     )
-    if call.stopped:
-        result["error"] = dict(stage="budget", reason=f"Call cut short: {call.stopped}")
-    elif call.error:
-        result["error"] = call.error
-    elif result["recorder"] is None:
-        result["error"] = dict(stage="recorder", reason="No usable audio_metrics and timing")
-    return result
 
 
 async def run_suite(
@@ -547,32 +626,46 @@ async def run_suite(
 ) -> int:
     """Place the calls one by one while the budget covers a whole one. 1 if any failed."""
     results: list[dict] = []
-    for s in scenarios:
-        if budget.spent + reserve_usd > budget.limit:
-            reason = f"${budget.spent:.4f} spent, a full call could cost ${reserve_usd:.4f}"
+    try:
+        for s in scenarios:
+            results.append(await next_result(s, run_dir, caller, budget, reserve_usd, place))
+            write_report(run_dir, run, results, scenarios, budget)
+    finally:  # an interrupted run keeps the calls it paid for
+        report = write_report(run_dir, run, results, scenarios, budget)
+        print(f"Audio evals: {run_dir / 'report.md'}")
+    for d in report["summary"]["latency"]:
+        print(latency_text(d))
+    return report["exit_code"]
+
+
+async def next_result(s, run_dir, caller, budget, reserve_usd, place) -> dict:
+    if budget.spent + reserve_usd > budget.limit:
+        reason = f"${budget.spent:.4f} spent, a full call could cost ${reserve_usd:.4f}"
+        result = dict(
+            id=s["id"], type=s["type"], checks={}, error=dict(stage="budget", reason=reason)
+        )
+    else:
+        try:
+            result = await run_scenario(s, run_dir, caller, budget, place)
+        except Exception as exc:
             result = dict(
-                id=s["id"], type=s["type"], checks={}, error=dict(stage="budget", reason=reason)
+                id=s["id"], type=s["type"], checks={}, error=error_detail("execution", exc)
             )
-        else:
-            try:
-                result = await run_scenario(s, run_dir, caller, budget, place)
-            except Exception as exc:
-                result = dict(
-                    id=s["id"], type=s["type"], checks={}, error=error_detail("execution", exc)
-                )
-        results.append(result)
-        state = "pass" if passed(result) else "FAIL"
-        print(f"{state} {s['id']}, ${budget.spent:.4f} of ${budget.limit:.2f} spent", flush=True)
+    state = "pass" if passed(result) else "FAIL"
+    print(f"{state} {s['id']}, ${budget.spent:.4f} of ${budget.limit:.2f} spent", flush=True)
+    return result
+
+
+def write_report(run_dir: Path, run: dict, results: list, scenarios: list, budget: Meter) -> dict:
     summary = summarise_run(results)
-    exit_code = int(summary["passed"] < summary["scenarios"])
+    summary["cost"]["ledger_usd"] = budget.spent
+    summary["planned"] = len(scenarios)
+    exit_code = int(summary["passed"] < summary["planned"])
     report = dict(run=run, results=results, summary=summary, exit_code=exit_code)
     text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     (run_dir / "results.json").write_text(text, encoding="utf-8")
     (run_dir / "report.md").write_text(markdown(report), encoding="utf-8")
-    print(f"Audio evals: {run_dir / 'report.md'}")
-    for d in summary["latency"]:
-        print(latency_text(d))
-    return exit_code
+    return report
 
 
 def unpriced_models(health: dict, caller_model: str) -> list[str]:
@@ -593,7 +686,11 @@ def unpriced_models(health: dict, caller_model: str) -> list[str]:
 
 def full_call_usd(health: dict) -> float:
     """What a call that runs to the cap may cost: the benches' 1.5-minute estimate, scaled."""
-    return expected_usd(health) * max(1.0, config.MAX_CALL_SECS / 90) + MARGIN_USD
+    brain = call_costs.LLM_PER_MTOK[config.ANTHROPIC_MODEL]
+    haiku = call_costs.LLM_PER_MTOK["claude-haiku-5-5"]
+    dearer = max(b / h for b, h in zip(brain, haiku, strict=True)) - 1
+    usd = expected_usd(health) + max(0.0, dearer) * HAIKU_BRAIN_USD_PER_MIN * 1.5
+    return usd * max(1.0, config.MAX_CALL_SECS / 90) + MARGIN_USD
 
 
 async def prepare(max_usd: float) -> tuple[dict, float]:

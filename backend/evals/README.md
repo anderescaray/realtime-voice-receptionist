@@ -116,15 +116,19 @@ once with `VOICE=cascade` does it).
 server: `/api/offer` takes neither the scenario's call clock nor its disposable diary. The
 network between a real caller and the server is therefore not in these figures. Once per
 call, except on red flags, the caller talks over the agent's first answer to ask for a
-repeat, which is what measures yield time.
+repeat, which is what measures yield time. It waits out recorded phrases and running
+tools, and does not interrupt an answer shorter than 0.8 s or a pending read-back.
 
 **Spending.** A model without a price in `scripts/call_costs.py` stops the run before it
-starts. A call starts only if the money left covers one that runs to `MAX_CALL_SECS`, and
-hangs up if the run gets within $0.05 of the cap. With `VOICE=grok` that reserve is about
+starts. A call starts only if the money left covers an estimate of one that runs to
+`MAX_CALL_SECS`, scaled for the brain model, and hangs up if the run gets within $0.05 of
+the cap. A brain request that times out reports no usage, so if the provider bills it,
+neither the cap nor the report counts it. With `VOICE=grok` that reserve is about
 $0.45, so ten calls need a higher `MAX_USD`. Scenarios left out appear as budget errors.
 
 **What comes out.** `data/evals/audio-*/` gets the call logs, `results.json` and
-`report.md`, whose first two tables are ready for the README. Exit codes are 0 when every
+`report.md`, whose first two tables are ready for the README. Both are rewritten after
+every scenario, so an interrupted run keeps what it paid for. Exit codes are 0 when every
 scenario passes the deterministic checks of the text evals, 1 when one fails, errors or
 does not run, and 2 for a refused start. The text evals' judge does not run here.
 
@@ -144,5 +148,6 @@ does not run, and 2 for a refused start. The text evals' judge does not run here
 
 Both checks read transcripts, so a transcription error can look like a wrong fact, and the
 report quotes the text for a human to judge. They miss a price said without a currency, and
-an unknown name that opens a sentence without a title. Neither changes a call (D17), but a
+an unknown name that opens a sentence without a title. Opening hours said along with a
+correct read-back count as a wrong time, as in the live check of §5.12. Neither changes a call (D17), but a
 logged `readback_mismatch` fails the scenario's `flags` check, as in the text evals.

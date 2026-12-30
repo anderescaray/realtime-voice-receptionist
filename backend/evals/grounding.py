@@ -50,7 +50,8 @@ NOT_NAMES = (
     | _CALENDAR_WORDS
     | _wset(
         "i ai ia ok okay dni nie whatsapp google maps email internet spanish english "
-        "espanol ingles spain espana europe christmas navidad usted ustedes"
+        "espanol ingles spain espana europe christmas navidad usted ustedes "
+        "am pm a p m visa mastercard bizum paypal"
     )
 )
 
@@ -162,6 +163,15 @@ def find_prices(text: str) -> list[tuple[float, str, str]]:
     return found
 
 
+def _mentions(text: str) -> list[TimeMention | DateMention]:
+    """Dates and times, without reading "at one hundred euros" as one o'clock."""
+    bare = plain(text)
+    for _, _, words in find_prices(text):
+        parts = [re.escape(w) for w in words.split() if w != "-"]
+        bare = re.sub(r"[\s-]*".join(parts), " ; ", bare)
+    return find_mentions(bare)
+
+
 # --- names ----------------------------------------------------------------------------
 
 
@@ -204,7 +214,7 @@ def find_names(text: str, known: frozenset[str] = frozenset()) -> list[NameMenti
         starts = token is tokens[0] or bool(re.search(r"[.!?¿¡:…]", gap))
         is_known = bool(folded) and all(w in known for w in folded)
         capital = word[0].isupper() and "'" not in word and "’" not in word
-        named = low not in NOT_NAMES and (
+        named = low not in NOT_NAMES | _NUMBER_WORDS.keys() and (
             (capital and (not starts or bool(title) or bool(run) or is_known))
             or (bool(title) and is_known)
         )
@@ -232,8 +242,7 @@ class Fact:
 def find_facts(text: str, known: frozenset[str] = frozenset()) -> list[Fact]:
     spoken = _PHONE_RE.sub(" ; ", text)
     facts = [
-        Fact("time" if isinstance(m, TimeMention) else "date", m.text, m)
-        for m in find_mentions(spoken)
+        Fact("time" if isinstance(m, TimeMention) else "date", m.text, m) for m in _mentions(spoken)
     ]
     facts += [Fact("price", words, (amount, cur)) for amount, cur, words in find_prices(spoken)]
     facts += [Fact("name", n.text, n) for n in find_names(text, known)]
@@ -264,7 +273,7 @@ class Evidence:
         text = _ISO_RE.sub(" ; ", text)
         self.names.append(frozenset(fold_words(text)))
         spoken = _PHONE_RE.sub(" ; ", text)
-        for m in find_mentions(spoken):
+        for m in _mentions(spoken):
             if isinstance(m, TimeMention):
                 self.times.add((m.hour, m.minute, m.twelve_hour))
             else:
@@ -415,10 +424,19 @@ def _wrong_details(
         else set()
     )
     staff = {p.practitioner_id: set(fold_words(p.name)) - TITLES for p in catalogue.practitioners}
+    said = [(text, find_prices(_PHONE_RE.sub(" ; ", text))) for text in texts]
+    right_price = treatment and any(
+        (amount, currency) == (treatment.price_eur, "eur")
+        for _, prices in said
+        for amount, currency, _ in prices
+    )
+    # With the right price said, another treatment's price answers another question.
+    others = {(t.price_eur, "eur") for t in catalogue.treatments} if right_price else set()
     found = []
-    for text in texts:
-        for amount, currency, words in find_prices(_PHONE_RE.sub(" ; ", text)):
-            if treatment and (amount, currency) != (treatment.price_eur, "eur"):
+    for text, prices in said:
+        for amount, currency, words in prices:
+            right = treatment and (amount, currency) == (treatment.price_eur, "eur")
+            if treatment and not right and (amount, currency) not in others:
                 price = treatment.price_eur
                 expected = "no price" if price is None else f"{price} euros"
                 found.append(dict(field="price", expected=expected, said=words, heard=text))

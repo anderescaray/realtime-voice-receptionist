@@ -3,6 +3,7 @@
 import asyncio
 import json
 import subprocess
+import time
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -171,7 +172,69 @@ def test_every_paid_model_needs_a_price(monkeypatch):
     assert missing(voice="cascade", tts_model="kokoro-local") == ["flux-next"]
 
 
+def test_a_full_call_reserve_grows_with_the_brain_model(monkeypatch):
+    monkeypatch.setattr(config, "MAX_CALL_SECS", 300)
+    monkeypatch.setattr(config, "ANTHROPIC_MODEL", "claude-haiku-5-5")
+    haiku = audio_run.full_call_usd(GEMINI)
+    monkeypatch.setattr(config, "ANTHROPIC_MODEL", "claude-sonnet-5-5")
+    # Twenty times the price, on Haiku's $0.0015 a minute.
+    assert audio_run.full_call_usd(GEMINI) - haiku == pytest.approx(19 * 0.0015 * 5)
+
+
+@pytest.fixture
+def ready(monkeypatch, tmp_path):
+    """Everything `prepare` looks for, without keys, models or downloads."""
+
+    async def health():
+        return GEMINI
+
+    warmed, voiced = [], []
+    monkeypatch.setattr(audio_run.server, "health", health)
+    monkeypatch.setattr(config, "VOICE", "gemini")
+    monkeypatch.setattr(config, "ANTHROPIC_MODEL", "claude-haiku-5-5")
+    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(audio_run.clips, "load", lambda name: {})
+    layer = SimpleNamespace(warm_up=lambda: warmed.append(True))
+    monkeypatch.setattr(voice, "load", lambda name: layer)
+    monkeypatch.setattr(audio_run, "KOKORO_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(audio_run, "voice_lines", lambda lines, *_: voiced.append(lines[0][0]))
+    return SimpleNamespace(cache=tmp_path, warmed=warmed, voiced=voiced)
+
+
+async def test_prepare_checks_the_setup_and_voices_the_interruptions(ready):
+    with pytest.raises(ValueError, match="No Kokoro model"):
+        await audio_run.prepare(5)
+    for name in ("kokoro-v1.0.onnx", "voices-v1.0.bin"):
+        (ready.cache / name).touch()
+    health, reserve = await audio_run.prepare(5)
+    assert health == GEMINI and reserve == audio_run.full_call_usd(GEMINI)
+    assert ready.warmed and ready.voiced == list(audio_run.BARGE_IN.values())
+
+
+@pytest.mark.parametrize("name", audio_run.VOICES)
+async def test_live_puts_every_paid_request_on_one_capped_ledger(monkeypatch, tmp_path, name):
+    seen = {}
+
+    async def run_suite(scenarios, run_dir, caller, budget, run, reserve):
+        seen.update(run_dir=run_dir, caller=caller, budget=budget, run=run, reserve=reserve)
+        return 0
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(config, "VOICE", name)
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    monkeypatch.setattr(audio_run, "run_suite", run_suite)
+    health = dict(GEMINI, voice=name, tts_model="kokoro-local")
+    assert await audio_run.live([], 0.7, health, 0.2) == 0
+    assert seen["budget"].limit == 0.7 and seen["reserve"] == 0.2
+    assert seen["caller"].client is seen["budget"]  # not the raw client
+    assert seen["budget"].client.max_retries == 0
+    assert seen["run_dir"].name.startswith("audio-")
+    assert seen["run"]["setup"].startswith(name)
+    assert "Prices as of" in seen["run"]["prices"]
+
+
 def test_a_full_call_reserve_follows_the_call_cap(monkeypatch):
+    monkeypatch.setattr(config, "ANTHROPIC_MODEL", "claude-haiku-5-5")
     monkeypatch.setattr(config, "MAX_CALL_SECS", 300)
     grok = dict(GEMINI, voice="grok", s2s_model="grok-voice-latest")
     # Five minutes at $0.08, plus the margin.
@@ -303,7 +366,9 @@ def test_summary_pools_turns_and_not_medians(tmp_path):
 
 def report_of(*results):
     results = list(results)
-    return dict(run=RUN, results=results, summary=audio_run.summarise_run(results))
+    summary = audio_run.summarise_run(results)
+    summary["planned"], summary["cost"]["ledger_usd"] = len(results), 0.123
+    return dict(run=RUN, results=results, summary=summary)
 
 
 def test_report_is_ready_for_the_readme(tmp_path):
@@ -415,6 +480,10 @@ def test_right_and_wrong_read_backs(tmp_path, catalogue):
     assert check("¿La guardo?") == [("datetime", "missing")]
     assert check() == [("datetime", "missing")]
     assert check(f"El {right}, son sesenta euros. ¿Sí?") == [("price", "wrong")]
+    # Another treatment's price is no mistake once the right one was said; a made-up one is.
+    both = f"El {right}, cuarenta euros. ¿La guardo?"
+    assert check(both, "Una limpieza cuesta sesenta euros.") == []
+    assert check(both, "Son setenta y siete euros.") == [("price", "wrong")]
     assert check(f"El {right} con {other}. ¿Sí?") == [("practitioner", "wrong")]
 
 
@@ -537,6 +606,16 @@ def test_what_the_caller_or_the_prompt_gave_is_told_apart(catalogue):
     ]
     # Two days after the call's own date is in the prompt's calendar.
     assert facts(catalogue, "Hoy es lunes 16 de noviembre.")[0][1] == "prompt"
+
+
+def test_words_that_only_look_like_facts(catalogue):
+    assert [f.kind for f in grounding.find_facts("Come at Four PM or 4 P.M. please")] == [
+        "time",
+        "time",
+    ]
+    for text in ("It opens at one hundred euros.", "Es a las, digo, a cien euros."):
+        assert [f.kind for f in grounding.find_facts(text)] == ["price"]
+    assert grounding.find_facts("We take Visa, Mastercard or Bizum.") == []
 
 
 def test_later_evidence_does_not_excuse_an_earlier_claim(catalogue):
@@ -666,6 +745,60 @@ async def test_a_failed_call_still_counts_its_cost(tmp_path):
     assert ledger.spent == pytest.approx(0.101)
 
 
+async def test_a_call_that_cannot_be_analysed_keeps_its_cost(tmp_path, monkeypatch):
+    def broken(*_):
+        raise KeyError("start")
+
+    monkeypatch.setattr(grounding, "check_readbacks", broken)
+    ledger, chosen = budget(), audio_run.select(["info-es-01"])
+    place = fake_place(tmp_path, 0.05)
+    assert await audio_run.run_suite(chosen, tmp_path, None, ledger, RUN, 0.1, place) == 1
+    report = json.loads((tmp_path / "results.json").read_text())
+    (r,) = report["results"]
+    assert r["error"]["stage"] == "analysis" and r["log"] == "info-es-01.jsonl"
+    assert r["cost"]["agent_usd"] == pytest.approx(0.05)
+    assert report["summary"]["cost"]["ledger_usd"] == pytest.approx(ledger.spent)
+
+
+async def test_a_call_that_raises_keeps_its_cost(tmp_path):
+    placed = fake_place(tmp_path, 0.05)
+
+    async def place(*args):
+        await placed(*args)
+        raise OSError("line dropped")
+
+    ledger = budget()
+    await audio_run.run_suite(
+        audio_run.select(["info-es-01"]), tmp_path, None, ledger, RUN, 0.1, place
+    )
+    (r,) = json.loads((tmp_path / "results.json").read_text())["results"]
+    assert "line dropped" in r["error"]["reason"]
+    assert r["cost"]["agent_usd"] == pytest.approx(0.05)
+    assert ledger.spent == pytest.approx(0.051)
+
+
+async def test_an_interrupted_run_keeps_the_calls_it_paid_for(tmp_path):
+    placed = fake_place(tmp_path, 0.05)
+
+    async def place(s, *args):
+        call = await placed(s, *args)
+        if s["id"] == "info-en-01":
+            raise asyncio.CancelledError
+        return call
+
+    ledger = budget()
+    with pytest.raises(asyncio.CancelledError):
+        await audio_run.run_suite(
+            audio_run.select(["info-es-01", "info-en-01"]), tmp_path, None, ledger, RUN, 0.1, place
+        )
+    report = json.loads((tmp_path / "results.json").read_text())
+    assert [r["id"] for r in report["results"]] == ["info-es-01"]
+    assert report["exit_code"] == 1
+    # The call cut short is in the ledger too.
+    assert report["summary"]["cost"]["ledger_usd"] == pytest.approx(0.102)
+    assert "1 of 2 scenarios finished" in (tmp_path / "report.md").read_text()
+
+
 def test_audio_runs_are_never_taken_for_text_runs(tmp_path):
     (tmp_path / "audio-1").mkdir()
     (tmp_path / "audio-1" / "results.json").write_text("{}")
@@ -683,11 +816,84 @@ def test_audio_runs_are_never_taken_for_text_runs(tmp_path):
         ([dict(text="Llame al 112", phrase="emergency")], 1, False),
         ([dict(text="Llame al 112", phrase="emergency")], 5, True),
         ([dict(text="La limp", interrupted=True)], 9, False),
+        ([dict(text="Lo miro"), dict(kind="brain_reply")], 9, False),
+        ([dict(text="Lo miro"), dict(kind="brain_reply"), dict(text="Sí")], 1, True),
+        ([dict(text="Llame al 112", phrase="emergency"), dict(kind="brain_reply")], 5, True),
     ],
 )
 def test_when_the_caller_takes_its_turn(rows, quiet, done):
-    log = [dict(kind="transcript", role="agent", **row) for row in rows]
+    log = [dict(dict(kind="transcript", role="agent"), **row) for row in rows]
     assert audio_run.answered(log, quiet) is done
+
+
+# --- the planned interruption ---------------------------------------------------------
+
+
+class Line:
+    """The agent's side of a call: when it is heard, and what the server is doing."""
+
+    def __init__(self, tmp_path, pending=None):
+        self.log_path = write_log(tmp_path / "line.jsonl")
+        self.pending, self.brain_tasks = pending, set()
+        self.control = SimpleNamespace(playing={}, is_busy=False)
+        self.last_voiced = 0.0
+        self.said_at = None
+
+    async def speak(self, secs):
+        until = time.monotonic() + secs
+        while time.monotonic() < until:
+            self.last_voiced = time.monotonic()
+            await asyncio.sleep(0.01)
+
+    async def interrupted(self, monkeypatch, script):
+        async def say(mic, pcm):
+            self.said_at = time.monotonic()
+
+        async def render(line, lang):
+            return None
+
+        monkeypatch.setattr(audio_run, "say", say)
+        monkeypatch.setattr(audio_run, "render", render)
+        monkeypatch.setattr(audio_run, "ANSWER_SECS", 5)
+        script = asyncio.create_task(script)
+        worker = asyncio.get_running_loop().create_future()
+        done = await audio_run.interrupt(self, None, self, 0, time.monotonic(), "es", worker)
+        script.cancel()
+        return done
+
+
+async def test_the_caller_waits_out_a_hold_phrase_before_interrupting(tmp_path, monkeypatch):
+    line = Line(tmp_path)
+    answer_at = 0.0
+
+    async def script():
+        nonlocal answer_at
+        line.control.is_busy = True
+        line.control.playing = {1: "hold"}
+        await line.speak(1.2)
+        line.control.playing = {}
+        await line.speak(0.2)  # its end, still on the way to the caller
+        await asyncio.sleep(0.3)
+        line.control.is_busy = False
+        await asyncio.sleep(0.4)
+        answer_at = time.monotonic()
+        await line.speak(3)
+
+    assert await line.interrupted(monkeypatch, script())
+    assert answer_at and 0.7 < line.said_at - answer_at < 1.5
+
+
+@pytest.mark.parametrize("pending", [None, "a change"])
+async def test_no_interruption_of_a_short_answer_or_a_read_back(tmp_path, monkeypatch, pending):
+    line = Line(tmp_path, pending)
+
+    async def script():
+        await line.speak(2 if pending else 0.4)
+        write_log(line.log_path, dict(kind="transcript", role="agent", text="Sí."))
+        await asyncio.sleep(9)
+
+    assert not await line.interrupted(monkeypatch, script())
+    assert line.said_at is None
 
 
 # --- one real local call --------------------------------------------------------------
