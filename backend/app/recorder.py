@@ -184,7 +184,7 @@ def _finite_nonneg(value: Any) -> float | None:
     return f if math.isfinite(f) and f >= 0.0 else None
 
 
-def _parse_segments(raw: Any) -> list[tuple[float, float]]:
+def parse_segments(raw: Any) -> list[tuple[float, float]]:
     if not isinstance(raw, list):
         return []
     out: list[tuple[float, float]] = []
@@ -243,6 +243,32 @@ def _compute_dead_air(
     return round(dead_air, 3)
 
 
+def reply_delays(
+    caller: list[tuple[float, float]], agent: list[tuple[float, float]]
+) -> list[float]:
+    """Seconds from each caller turn's end to the agent's reply; under OVERLAP_SECS = overlapped.
+
+    Caller turns with no agent speech starting before the next one are left out (§9.3, §13).
+    """
+    delays: list[float] = []
+    for idx, (c_start, c_end) in enumerate(caller):
+        next_c_start = caller[idx + 1][0] if idx + 1 < len(caller) else float("inf")
+        reply_start = next((a_start for a_start, _ in agent if a_start > c_start), None)
+        if reply_start is not None and reply_start < next_c_start:
+            delays.append(reply_start - c_end)
+    return delays
+
+
+def yield_times(caller: list[tuple[float, float]], agent: list[tuple[float, float]]) -> list[float]:
+    """Seconds the agent kept talking after each caller turn that started over it (§9.3)."""
+    out: list[float] = []
+    for c_start, _c_end in caller:
+        a_end = next((e for s, e in agent if s <= c_start < e), None)
+        if a_end is not None:
+            out.append(a_end - c_start)
+    return out
+
+
 def compute_audio_metrics(
     timing: dict[str, Any],
     events: list[dict[str, Any]],
@@ -250,8 +276,8 @@ def compute_audio_metrics(
     duration_secs: float | None = None,
 ) -> dict[str, Any]:
     """Compute the post-call `audio_metrics` event payload (contracts §9.3, §13)."""
-    caller = _parse_segments(timing.get("caller"))
-    agent = _parse_segments(timing.get("agent"))
+    caller = parse_segments(timing.get("caller"))
+    agent = parse_segments(timing.get("agent"))
 
     # Greeting latency: prefer logged `greeting_latency`, else first agent speech onset.
     greeting_secs: float | None = None
@@ -265,25 +291,9 @@ def compute_audio_metrics(
         greeting_secs = round(agent[0][0], 3)
 
     # Response latency and overlap on caller speech turns (§9.3, §13).
-    answered_latencies_ms: list[float] = []
-    overlapped_turns = 0
-    for idx, (c_start, c_end) in enumerate(caller):
-        next_c_start = caller[idx + 1][0] if idx + 1 < len(caller) else float("inf")
-        reply_start: float | None = None
-        for a_start, _a_end in agent:
-            if a_start <= c_start:
-                continue
-            if a_start >= next_c_start:
-                break
-            reply_start = a_start
-            break
-        if reply_start is None:
-            continue
-        delta = reply_start - c_end
-        if delta < OVERLAP_SECS:
-            overlapped_turns += 1
-        else:
-            answered_latencies_ms.append(delta * 1000.0)
+    delays = reply_delays(caller, agent)
+    answered_latencies_ms = [d * 1000.0 for d in delays if d >= OVERLAP_SECS]
+    overlapped_turns = len(delays) - len(answered_latencies_ms)
 
     answered_turns = len(answered_latencies_ms)
     denom = answered_turns + overlapped_turns
@@ -292,12 +302,7 @@ def compute_audio_metrics(
     latency_p90_ms = round(pct(answered_latencies_ms, 90), 1) if answered_latencies_ms else None
 
     # Barge-ins and yield time (caller starts over ongoing agent speech -> agent stops).
-    yields_ms: list[float] = []
-    for c_start, _c_end in caller:
-        for a_start, a_end in agent:
-            if a_start <= c_start < a_end:
-                yields_ms.append((a_end - c_start) * 1000.0)
-                break
+    yields_ms = [y * 1000.0 for y in yield_times(caller, agent)]
     barge_ins = len(yields_ms)
     yield_p50_ms = round(pct(yields_ms, 50), 1) if yields_ms else None
 

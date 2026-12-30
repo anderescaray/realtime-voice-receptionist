@@ -31,5 +31,10 @@ evals:
 	@test "$(LIVE)" = 1 || { echo "Real models require LIVE=1"; exit 2; }
 	uv run python -m evals.run --live --max-usd $(MAX_USD)
 
+.PHONY: audio-evals
+audio-evals:  ## ten scenarios through the real voice pipeline (paid: LIVE=1, capped by MAX_USD)
+	@test "$(LIVE)" = 1 || { echo "Real models require LIVE=1"; exit 2; }
+	CLIPS_VOICE_SET=$${CLIPS_VOICE_SET-kokoro-ef_dora} uv run python -m evals.audio_run --live --max-usd $(MAX_USD)
+
 reset-demo:  ## restore seeded appointments without purging call data
 	uv run python -m scripts.reset_demo
