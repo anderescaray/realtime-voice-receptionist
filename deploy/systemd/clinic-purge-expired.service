@@ -1,0 +1,26 @@
+[Unit]
+Description=Dental Clinic Voice Receptionist — Hourly Expired Public Call Purge (D10 / contracts §11)
+Documentation=file:///opt/clinic-voice/deploy/README.md
+After=network.target
+
+[Service]
+Type=oneshot
+User=clinic
+Group=clinic
+WorkingDirectory=/opt/clinic-voice/backend
+EnvironmentFile=/etc/clinic-voice/clinic.env
+ExecStart=/opt/clinic-voice/backend/.venv/bin/python -m scripts.purge_expired
+
+# Service hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/clinic-voice/data /opt/clinic-voice/recordings
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+UMask=0027

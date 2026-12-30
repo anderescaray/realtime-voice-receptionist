@@ -1,0 +1,38 @@
+[Unit]
+Description=Dental Clinic Voice Receptionist — Public Call Server
+Documentation=file:///opt/clinic-voice/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=clinic
+Group=clinic
+WorkingDirectory=/opt/clinic-voice/backend
+EnvironmentFile=/etc/clinic-voice/clinic.env
+# Bind strictly to loopback behind Caddy; never allow dev clip overrides in production (contracts §6.1).
+Environment=HOST=127.0.0.1
+Environment=PORT=7860
+UnsetEnvironment=CLIPS_VOICE_SET
+ExecStart=/opt/clinic-voice/backend/.venv/bin/python -m app.server
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Service hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/clinic-voice/data /opt/clinic-voice/recordings
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=no
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run hourly purge of expired public call recordings and logs (D10 / contracts §11)
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=120
+Persistent=true
+Unit=clinic-purge-expired.service
+
+[Install]
+WantedBy=timers.target
