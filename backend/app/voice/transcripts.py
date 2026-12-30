@@ -126,6 +126,11 @@ class Transcripts(BaseObserver):
                         self.flush_requests(self.turn)
                         if self.turn.start is None:
                             self.turn = Turn()
+                elif self.session.voice == "gemini" and (
+                    self.turn.end is not None or self.turn.start is None
+                ):
+                    # Gemini direct-tools mode: flush settled fragments before confirm_pending.
+                    await self.emit_fragments(self.turn)
 
     def take_local_turns(self) -> tuple[list[str], str]:
         """Completed voice-only exchanges, then the caller's current reply.
@@ -244,7 +249,14 @@ class Transcripts(BaseObserver):
             turn.words = text
             if self.on_caller:
                 self.on_caller(text)
-        if self.session.voice == "gemini" and not fields.get("echo") and not turn.delegated:
+        if (
+            (
+                self.session.voice == "grok"
+                or (self.session.voice == "gemini" and config.GEMINI_MODE == "brain")
+            )
+            and not fields.get("echo")
+            and not turn.delegated
+        ):
             self._local.append((turn, text))
         if turn.pending:
             self.flush_requests(turn)

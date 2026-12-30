@@ -75,6 +75,7 @@ MAX_SLIP_SECS = 0.1
 EXPECTED_USD_PER_CALL = {
     "cascade": 0.0093 * 1.5,
     "gemini": 0.05,
+    "grok": 0.08 * 1.5,  # Grok Voice 3.0 at $0.08/min
     "openai": 0.05 * 1.5,  # gpt-live-1 at $0.05/min
 }
 # Agent speech in one scripted call, for hosted TTS priced per character (B2).
@@ -83,7 +84,20 @@ EXPECTED_TTS_CHARS_PER_CALL = 1500
 
 def expected_usd(health: dict) -> float:
     """What the next call may cost: the layer's estimate plus hosted speech, if any."""
-    usd = EXPECTED_USD_PER_CALL.get(health["voice"], 0.0)
+    voice = health["voice"]
+    s2s_model = health.get("s2s_model")
+    if voice == "grok":
+        if s2s_model:
+            if s2s_model not in call_costs.S2S_PER_MIN:
+                raise ValueError(
+                    f"No per-minute S2S price configured for {s2s_model!r}; add it to "
+                    "scripts/call_costs.py before running with --max-usd"
+                )
+            usd = call_costs.S2S_PER_MIN[s2s_model] * 1.5
+        else:
+            usd = EXPECTED_USD_PER_CALL["grok"]
+    else:
+        usd = EXPECTED_USD_PER_CALL.get(voice, 0.0)
     row = health.get("tts_model")
     if row is None and health.get("tts") == "elevenlabs":
         row = f"elevenlabs-{config.ELEVENLABS_MODEL}"
