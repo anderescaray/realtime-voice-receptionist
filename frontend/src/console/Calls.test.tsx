@@ -55,3 +55,27 @@ it("seeks echo speech and pairs tool results", async () => {
   fireEvent.click(screen.getByText(/search/));
   expect(screen.getByText(/available/)).toBeVisible();
 });
+it("lists urgent bookings and voice failures", async () => {
+  respond({
+    total: 1,
+    calls: [
+      {
+        call_id: "abcdef123456",
+        flags: ["same_day_urgent", "voice_unresponsive", "readback_mismatch"],
+      },
+    ],
+  });
+  render(<Calls lang="en" route="calls" />);
+  expect(await screen.findByRole("link")).toHaveTextContent(
+    "Same-day urgent · Voice unresponsive · Readback mismatch",
+  );
+});
+it("keeps a transcript readable without a recording", async () => {
+  respond({
+    summary: { flags: [], audio: { available: false } },
+    events: [{ kind: "transcript", text: "Hola" }],
+  });
+  render(<Calls lang="es" route="calls/abc" />);
+  expect(await screen.findByText("Sin grabación")).toBeVisible();
+  expect(screen.getByRole("button")).toBeDisabled();
+});

@@ -66,10 +66,18 @@ export function App() {
         <nav className="site-nav" aria-label={t(lang, "navLanding")}>
           {import.meta.env.DEV && (
             <>
-              <a className="nav-link" href="#/overview">
+              <a
+                aria-current={route === "overview" ? "page" : undefined}
+                className="nav-link"
+                href="#/overview"
+              >
                 {lang === "es" ? "Resumen" : "Overview"}
               </a>
-              <a className="nav-link" href="#/calls">
+              <a
+                aria-current={route.startsWith("calls") ? "page" : undefined}
+                className="nav-link"
+                href="#/calls"
+              >
                 {lang === "es" ? "Llamadas" : "Calls"}
               </a>
             </>
