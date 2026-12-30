@@ -10,11 +10,13 @@ User=clinic
 Group=clinic
 WorkingDirectory=/opt/clinic-voice/backend
 EnvironmentFile=/etc/clinic-voice/clinic.env
-# Bind strictly to loopback behind Caddy; never allow dev clip overrides in production (contracts §6.1).
-Environment=HOST=127.0.0.1
-Environment=PORT=7860
+# Provide a writable HOME cache under ProtectHome=yes (needed by Kokoro's ~/.cache/pipecat/kokoro-onnx).
+CacheDirectory=clinic-voice
+Environment=HOME=/var/cache/clinic-voice
+# Never allow dev clip overrides in production (contracts §6.1); UnsetEnvironment runs after EnvironmentFile.
 UnsetEnvironment=CLIPS_VOICE_SET
-ExecStart=/opt/clinic-voice/backend/.venv/bin/python -m app.server
+# Enforce loopback bind and port via env(1) so EnvironmentFile cannot override HOST or PORT.
+ExecStart=/usr/bin/env HOST=127.0.0.1 PORT=7860 /opt/clinic-voice/backend/.venv/bin/python -m app.server
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
@@ -32,7 +34,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
 MemoryDenyWriteExecute=no
-UMask=0027
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

@@ -10,8 +10,11 @@ Group=clinic
 WorkingDirectory=/opt/clinic-voice/backend
 EnvironmentFile=/etc/clinic-voice/clinic.env
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# PrivateTmp provides a private /tmp for HOME and uv cache under ProtectHome=yes.
+Environment=HOME=/tmp
 Environment=UV_NO_SYNC=1
 Environment=UV_OFFLINE=1
+Environment=UV_PYTHON_PREFERENCE=only-system
 Environment=UV_CACHE_DIR=/tmp/uv-cache
 ExecStart=/usr/bin/make reset-demo
 
@@ -27,4 +30,4 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
-UMask=0027
+UMask=0077

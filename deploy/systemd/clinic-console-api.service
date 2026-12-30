@@ -11,8 +11,8 @@ Group=clinic
 WorkingDirectory=/opt/clinic-voice/backend
 EnvironmentFile=/etc/clinic-voice/clinic.env
 # Console API binds strictly to 127.0.0.1 (enforced in app/console_api.py) and is never proxied by Caddy.
-Environment=CONSOLE_PORT=7861
-ExecStart=/opt/clinic-voice/backend/.venv/bin/python -m app.console_api
+# Enforce CONSOLE_PORT=7861 via env(1) so EnvironmentFile cannot shift it onto another port.
+ExecStart=/usr/bin/env CONSOLE_PORT=7861 /opt/clinic-voice/backend/.venv/bin/python -m app.console_api
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15
@@ -32,7 +32,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
-UMask=0027
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

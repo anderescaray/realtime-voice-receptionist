@@ -71,11 +71,15 @@ def test_systemd_call_server_unit():
     assert svc["Restart"] == "on-failure"
     assert "EnvironmentFile" in svc and svc["EnvironmentFile"].startswith("/")
     assert "app.server" in svc["ExecStart"]
+    # Loopback bind and port are enforced via env(1) so EnvironmentFile cannot override them.
+    assert "HOST=127.0.0.1" in svc["ExecStart"]
+    assert "PORT=7860" in svc["ExecStart"]
     assert svc.get("UnsetEnvironment") == "CLIPS_VOICE_SET"
+    # Kokoro cache requires a writable HOME under ProtectHome=yes.
+    assert svc.get("CacheDirectory") == "clinic-voice"
+    assert "HOME=/var/cache/clinic-voice" in svc.get("Environment", "")
 
     raw = (SYSTEMD_DIR / "clinic-call-server.service").read_text(encoding="utf-8")
-    assert "Environment=HOST=127.0.0.1" in raw
-    assert "Environment=PORT=7860" in raw
     assert "7861" not in raw
 
     # Basic systemd hardening.
@@ -84,6 +88,7 @@ def test_systemd_call_server_unit():
         ("PrivateTmp", "yes"),
         ("ProtectSystem", "strict"),
         ("ProtectHome", "yes"),
+        ("UMask", "0077"),
     ):
         assert svc.get(key) == expected
 
@@ -96,15 +101,16 @@ def test_systemd_console_api_unit_is_separate_and_loopback_only():
     assert svc["Restart"] == "on-failure"
     assert "app.console_api" in svc["ExecStart"]
     assert "app.server" not in svc["ExecStart"]
+    assert "CONSOLE_PORT=7861" in svc["ExecStart"]
 
     raw = (SYSTEMD_DIR / "clinic-console-api.service").read_text(encoding="utf-8")
-    assert "CONSOLE_PORT=7861" in raw
     assert "0.0.0.0" not in raw
     for key, expected in (
         ("NoNewPrivileges", "yes"),
         ("PrivateTmp", "yes"),
         ("ProtectSystem", "strict"),
         ("ProtectHome", "yes"),
+        ("UMask", "0077"),
     ):
         assert svc.get(key) == expected
 
@@ -112,9 +118,14 @@ def test_systemd_console_api_unit_is_separate_and_loopback_only():
 def test_systemd_reset_demo_service_and_madrid_0400_timer():
     service = _read_unit("clinic-reset-demo.service")
     timer = _read_unit("clinic-reset-demo.timer")
-    assert service["Service"]["Type"] == "oneshot"
-    assert service["Service"]["User"] not in ("", "root")
-    assert "make reset-demo" in service["Service"]["ExecStart"]
+    svc = service["Service"]
+    assert svc["Type"] == "oneshot"
+    assert svc["User"] not in ("", "root")
+    assert "make reset-demo" in svc["ExecStart"]
+    raw = (SYSTEMD_DIR / "clinic-reset-demo.service").read_text(encoding="utf-8")
+    assert "Environment=HOME=/tmp" in raw
+    assert "Environment=UV_PYTHON_PREFERENCE=only-system" in raw
+    assert svc.get("UMask") == "0077"
 
     assert timer["Timer"]["OnCalendar"] == "*-*-* 04:00:00 Europe/Madrid"
     assert timer["Timer"]["Unit"] == "clinic-reset-demo.service"
@@ -128,6 +139,7 @@ def test_systemd_purge_expired_service_and_hourly_timer():
     assert service["Service"]["Type"] == "oneshot"
     assert service["Service"]["User"] not in ("", "root")
     assert "scripts.purge_expired" in service["Service"]["ExecStart"]
+    assert service["Service"].get("UMask") == "0077"
 
     assert timer["Timer"]["OnCalendar"] == "hourly"
     assert timer["Timer"]["Unit"] == "clinic-purge-expired.service"
@@ -143,10 +155,13 @@ def test_deploy_script_syntax_and_required_steps():
     res = subprocess.run(["bash", "-n", str(DEPLOY_SH)], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
 
-    # Required idempotent deploy steps and post-deploy checks.
+    # Required idempotent deploy steps, reseed safety, and post-deploy checks.
     assert "pnpm build" in text
+    assert "UV_PYTHON_PREFERENCE=only-system" in text
     assert "uv --directory" in text and "sync --locked" in text
     assert "make -C" in text and 'seed "ANCHOR=$anchor"' in text
+    assert "review_links" in text  # protects active public review links on redeploy/reseed
+    assert "systemctl stop clinic-call-server.service clinic-console-api.service" in text
     non_comments = "\n".join(
         line for line in text.splitlines() if not line.lstrip().startswith("#")
     )
@@ -155,6 +170,8 @@ def test_deploy_script_syntax_and_required_steps():
     assert "7861" in text  # checked locally on loopback and verified blocked externally
     assert "CLIPS_VOICE_SET" in text
     assert "TURNSTILE_DISABLED" in text
+    assert 'chmod 0700 "$APP_DIR/data"' in text
+    assert 'chmod -R a+rX "$APP_DIR/frontend/dist"' in text
 
 
 def test_deploy_script_env_validation_fails_closed(tmp_path: Path):
@@ -162,6 +179,9 @@ def test_deploy_script_env_validation_fails_closed(tmp_path: Path):
     good.write_text(
         "HOST=127.0.0.1\n"
         "PORT=7860\n"
+        "CONSOLE_PORT=7861\n"
+        "VOICE=cascade\n"
+        "TRUSTED_PROXIES=127.0.0.1,::1\n"
         "TURNSTILE_DISABLED=0\n"
         "TURNSTILE_SITE_KEY=site-123\n"
         "TURNSTILE_SECRET_KEY=secret-456\n"
@@ -177,13 +197,17 @@ def test_deploy_script_env_validation_fails_closed(tmp_path: Path):
 
     bad_cases = [
         ("CLIPS_VOICE_SET=kokoro-ef_dora\n", "CLIPS_VOICE_SET"),
+        ("VOICE=none\n", "VOICE=none"),
         ("TURNSTILE_DISABLED=1\n", "TURNSTILE_DISABLED"),
         ("CALLS_PER_VISITOR_PER_DAY=0\n", "CALLS_PER_VISITOR_PER_DAY"),
         ("HOST=0.0.0.0\n", "HOST"),
+        ("PORT=9000\n", "PORT"),
+        ("CONSOLE_PORT=9001\n", "CONSOLE_PORT"),
+        ("TRUSTED_PROXIES=10.0.0.1\n", "TRUSTED_PROXIES"),
     ]
     base = good.read_text(encoding="utf-8")
     for override, expected_err in bad_cases:
-        env_file = tmp_path / f"bad_{expected_err}.env"
+        env_file = tmp_path / f"bad_{expected_err.replace('=', '_')}.env"
         env_file.write_text(base + override, encoding="utf-8")
         res = subprocess.run(
             ["bash", str(DEPLOY_SH), "--check-env", str(env_file)],
@@ -239,19 +263,27 @@ def test_deploy_workflow_is_manual_minimal_and_validates_secrets():
     ):
         assert secret_name in validate_step["run"]
 
-    # Ensure no step prints any secret value.
+    # Ensure inputs.ref is actually resolved from the checked-out commit (not github.sha).
     all_runs = "\n".join(s.get("run", "") for s in steps)
+    assert "git rev-parse HEAD" in all_runs
+    deploy_step = next(s for s in steps if s["name"] == "Deploy commit on VPS")
+    assert deploy_step["env"]["DEPLOY_SHA"] == "${{ steps.resolve.outputs.sha }}"
     assert 'echo "$VPS_SSH_KEY"' not in all_runs
     assert "StrictHostKeyChecking=yes" in all_runs
 
 
-def test_deploy_readme_includes_d10_compliance_table():
+def test_deploy_readme_includes_d10_compliance_table_and_safe_permissions():
     readme = DEPLOY_README.read_text(encoding="utf-8")
     assert "D10" in readme
     for provider in ("Anthropic", "Deepgram", "ElevenLabs", "Google Gemini", "xAI", "OpenAI"):
         assert provider in readme, f"D10 table missing provider {provider}"
     assert "CLIPS_VOICE_SET" in readme
     assert "127.0.0.1:7861" in readme
+    # Covers Ubuntu 24.04's ephemeral UDP range (32768-60999) for WebRTC media.
+    assert "32768:65535/udp" in readme
+    # App root must be traversable by Caddy (0755) while data/recordings stay 0700.
+    assert "-m 0755 /opt/clinic-voice" in readme
+    assert "-m 0700 /opt/clinic-voice/data /opt/clinic-voice/recordings" in readme
 
 
 def test_no_deploy_file_leaks_secrets_or_exposes_console_port():
