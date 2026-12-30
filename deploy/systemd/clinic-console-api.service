@@ -1,0 +1,38 @@
+[Unit]
+Description=Dental Clinic Voice Receptionist — Private Staff Console API (loopback only)
+Documentation=file:///opt/clinic-voice/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=clinic
+Group=clinic
+WorkingDirectory=/opt/clinic-voice/backend
+EnvironmentFile=/etc/clinic-voice/clinic.env
+# Console API binds strictly to 127.0.0.1 (enforced in app/console_api.py) and is never proxied by Caddy.
+# Enforce CONSOLE_PORT=7861 via env(1) so EnvironmentFile cannot shift it onto another port.
+ExecStart=/usr/bin/env CONSOLE_PORT=7861 /opt/clinic-voice/backend/.venv/bin/python -m app.console_api
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+# Service hardening
+# data/ is writable only so SQLite WAL readers can access -shm if the call server is stopped;
+# console_api.py opens clinic.db strictly with ?mode=ro.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/clinic-voice/data
+ReadOnlyPaths=/opt/clinic-voice/recordings
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

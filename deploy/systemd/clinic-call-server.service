@@ -1,0 +1,40 @@
+[Unit]
+Description=Dental Clinic Voice Receptionist — Public Call Server
+Documentation=file:///opt/clinic-voice/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=clinic
+Group=clinic
+WorkingDirectory=/opt/clinic-voice/backend
+EnvironmentFile=/etc/clinic-voice/clinic.env
+# Provide a writable HOME cache under ProtectHome=yes (needed by Kokoro's ~/.cache/pipecat/kokoro-onnx).
+CacheDirectory=clinic-voice
+Environment=HOME=/var/cache/clinic-voice
+# Never allow dev clip overrides in production (contracts §6.1); UnsetEnvironment runs after EnvironmentFile.
+UnsetEnvironment=CLIPS_VOICE_SET
+# Enforce loopback bind and port via env(1) so EnvironmentFile cannot override HOST or PORT.
+ExecStart=/usr/bin/env HOST=127.0.0.1 PORT=7860 /opt/clinic-voice/backend/.venv/bin/python -m app.server
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Service hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/clinic-voice/data /opt/clinic-voice/recordings
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=no
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

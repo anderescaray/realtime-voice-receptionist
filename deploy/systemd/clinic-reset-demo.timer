@@ -1,0 +1,10 @@
+[Unit]
+Description=Run nightly demo diary reset at 04:00 Europe/Madrid (OP-02)
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 Europe/Madrid
+Persistent=true
+Unit=clinic-reset-demo.service
+
+[Install]
+WantedBy=timers.target

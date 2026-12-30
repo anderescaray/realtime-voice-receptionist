@@ -1,0 +1,66 @@
+# Public reverse proxy and static site for the dental clinic voice demo (OP-02).
+#
+# Required environment variable:
+#   SITE_DOMAIN  — public FQDN served with automatic HTTPS (Let's Encrypt)
+# Optional environment variable:
+#   SITE_ROOT    — path to the built public frontend (default: /opt/clinic-voice/frontend/dist)
+#
+# Isolation contract:
+#   - Exposes ONLY static files from frontend/dist/ and the explicit public routes of
+#     the call server on 127.0.0.1:7860.
+#   - NEVER proxies or exposes the private staff console API (loopback only).
+#   - Skips access logs for /r/* so single-use bearer review tokens never hit disk logs.
+
+{$SITE_DOMAIN} {
+	# Baseline security headers. `?` avoids overwriting stricter headers (e.g. CO-05
+	# no-referrer / private, no-store on /r/* and /api/review-link).
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "microphone=(self), camera=(), geolocation=()"
+		-Server
+	}
+
+	@review path /r/*
+	log_skip @review
+
+	# Explicit allowlist of public call-server endpoints (127.0.0.1:7860).
+	@public_api {
+		path /api/offer /api/call-config /api/heard /api/review-link /health
+	}
+
+	handle @public_api {
+		reverse_proxy 127.0.0.1:7860 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# CO-05 single-call public review page, JSON timeline, and WAV audio stream.
+	# No compression here so HTTP Range requests on /r/<token>/audio pass through cleanly.
+	handle @review {
+		reverse_proxy 127.0.0.1:7860 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# Explicitly block any non-allowlisted /api/* or dev /static/* routes.
+	@blocked {
+		path /api /api/* /static /static/*
+	}
+
+	handle @blocked {
+		respond "Not Found" 404
+	}
+
+	# Public frontend static bundle (Landing + Studio; private console pages are
+	# compiled out of production builds).
+	handle {
+		root * {$SITE_ROOT:/opt/clinic-voice/frontend/dist}
+		encode zstd gzip
+		file_server
+	}
+}
