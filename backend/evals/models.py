@@ -38,6 +38,11 @@ class AnthropicModel:
         self.client = client
         self.model = model
         self.structured_grades = structured_grades
+        self.last_usage: dict | None = None
+
+    def pop_usage(self) -> dict | None:
+        usage, self.last_usage = self.last_usage, None
+        return usage
 
     async def send(self, messages: list[dict[str, str]]) -> str:
         system = messages[0]["content"]
@@ -48,6 +53,17 @@ class AnthropicModel:
         reply = await self.client.messages.create(
             model=self.model, max_tokens=2048, system=system, messages=messages[1:], **options
         )
+        usage = getattr(reply, "usage", None)
+        if usage is not None:
+            self.last_usage = {
+                "model": self.model,
+                "input_tokens": getattr(usage, "input_tokens", 0) or 0,
+                "output_tokens": getattr(usage, "output_tokens", 0) or 0,
+                "cache_read_tokens": getattr(usage, "cache_read_input_tokens", 0) or 0,
+                "cache_write_tokens": getattr(usage, "cache_creation_input_tokens", 0) or 0,
+            }
+        else:
+            self.last_usage = None
         text = "".join(block.text for block in reply.content if block.type == "text")
         if self.structured_grades:
             return json.dumps(json.loads(text)["grades"])
