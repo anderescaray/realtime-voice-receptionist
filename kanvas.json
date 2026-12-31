@@ -485,7 +485,7 @@
     {
       "id": "VO-03",
       "title": "Call hygiene",
-      "state": "proposed",
+      "state": "done",
       "group": "VO",
       "deps": ["VO-02"],
       "at": "2026-11-03T20:43:34Z",
@@ -501,13 +501,18 @@
           "at": "2026-11-08T15:45:24Z",
           "by": "foundation",
           "text": "Contract requirements (FD-02): D22 changed on 2026-11-08: greeting, emergency and technical_close always play to the end; other clips stop on caller speech (§3.4). D18 (§6.1): one clip set per voice, make clips with a pluggable generator, manifest, start-up check, test against the seed; paid generators only with approval. D21 (§6.2): emergency at most twice per call. D14/D15 (§7.1, §7.4, §7.5, §7.7, §5.11): echo arms nothing; transcript_missing arms only the silence guard. Settings in §7.6."
+        },
+        {
+          "at": "2026-12-31T13:21:52Z",
+          "by": "voice",
+          "text": "Call hygiene is merged in PR #34. You checked it in a real browser call on 2026-12-31."
         }
       ]
     },
     {
       "id": "VO-04",
       "title": "Recorder and call log",
-      "state": "proposed",
+      "state": "done",
       "group": "VO",
       "deps": ["VO-02"],
       "at": "2026-11-03T20:43:34Z",
@@ -518,6 +523,26 @@
           "at": "2026-11-17T18:36:58Z",
           "by": "console",
           "text": "Contract change (CO-01, approved by the human, additive): contracts.md §9.3 audio_metrics gains unanswered_turns = caller turns the agent did not answer, as in §13 (silence guard fired, or turn skipped), each turn counted once even when both happened. The recorder computes it; the console reads it and shows 'unanswered unknown' when missing, never derives it from turns/answered/overlapped. Branch feat/co-01-console-api."
+        },
+        {
+          "at": "2026-12-31T13:21:52Z",
+          "by": "voice",
+          "text": "Plan: the recorder is merged in PR #35, but the caller's channel sounds choppy. Fix how caller audio is placed in the recording. The task stays in Doing until you have listened to a new recording."
+        },
+        {
+          "at": "2026-12-31T13:26:39Z",
+          "by": "voice",
+          "text": "The choppy caller audio is fixed in code, on branch fix/vo-04-caller-audio (not pushed). It still needs your ears.\n- To check: record a new call, pause between sentences, and listen to the left channel. Old recordings are not repaired.\n- Contract clarification (contracts.md §9.1): caller audio is now written back to back, and any lag is corrected in quiet moments. It sits at most 250 ms earlier than its real time. A longer interruption still shows as silence.\n- Known limit: if the server clock runs slow, the caller's channel falls behind instead, because no audio is dropped: about 300 ms after 5 minutes at 0.1%.\n- The agent's channel is unchanged."
+        },
+        {
+          "at": "2026-12-31T13:37:01Z",
+          "by": "voice",
+          "text": "Two more fixes to the caller audio, on the same branch (not pushed). It still needs you to listen to a new recording.\n- Audio that is held up and then arrives in several batches no longer leaves a long silence, and the first caller audio stays at its real time.\n- Correction to my last note: the 250 ms limit covers normal delivery only. After a stall, the caller's audio is placed where it was spoken, so jumping to a message in the console can be off by up to the length of the stall. contracts.md §9.1 now says this."
+        },
+        {
+          "at": "2026-12-31T13:58:46Z",
+          "by": "voice",
+          "text": "Call recordings and the call log work, and the caller now sounds clean. The recorder was merged in PR #35, and the choppy caller audio was fixed in a follow-up PR. You checked new recordings by ear on 2026-12-31."
         }
       ]
     },
@@ -556,7 +581,7 @@
     {
       "id": "CO-02",
       "title": "Console: calls and review",
-      "state": "proposed",
+      "state": "done",
       "group": "CO",
       "deps": ["CO-01", "VO-04"],
       "at": "2026-11-03T20:43:34Z",
@@ -572,6 +597,11 @@
           "at": "2026-11-08T15:45:24Z",
           "by": "foundation",
           "text": "Contract requirements (FD-02): mark echo transcripts on the review page (D14, §7.7); show readback_mismatch on the call list and review page (D17, §5.12, §8); list voice_unresponsive calls (D5, §7.3). The overview's response gap follows §13: shown with overlap rate and count, never a median alone (D24)."
+        },
+        {
+          "at": "2026-12-31T14:04:02Z",
+          "by": "voice",
+          "text": "The console's calls and review pages are merged into main (PR #38), and the human checked them in real browser calls on 2026-12-31. Screenshots will be added with the README in LN-02."
         }
       ]
     },
@@ -616,19 +646,27 @@
     {
       "id": "CO-04",
       "title": "Calendar view",
-      "state": "proposed",
+      "state": "done",
       "group": "CO",
       "deps": ["CO-01"],
       "at": "2026-11-03T20:43:34Z",
       "by": "agent",
-      "desc": "The week's appointments per practitioner, with those made by the agent highlighted."
+      "desc": "The week's appointments per practitioner, with those made by the agent highlighted.",
+      "notes": [
+        {
+          "at": "2026-12-31T13:21:52Z",
+          "by": "voice",
+          "text": "The calendar view is merged in PR #28. You checked it in a real browser call on 2026-12-31."
+        }
+      ]
     },
     {
       "id": "CO-05",
       "title": "Public review link",
-      "state": "proposed",
+      "state": "done",
       "group": "CO",
       "deps": ["CO-02", "CO-03"],
+      "yolo": true,
       "at": "2026-11-03T20:43:34Z",
       "by": "agent",
       "desc": "When a call ends, the session creates an unguessable token (at least 128 random bits) for it. The public call server serves that one call's review (transcript, recording, tool steps) at a link built from the token, and nothing else. No overview, no call list, no other call. The Studio shows the link after hang-up. Tests: an unknown or other call's token returns 404, and no public route lists calls.",
@@ -637,6 +675,11 @@
           "at": "2026-11-08T12:54:51Z",
           "by": "foundation",
           "text": "Contract change (FD-02, D10): at expiry the purge deletes the call's log, recording, timing file and DB rows, not just the link (§11). Test that nothing with that call_id remains."
+        },
+        {
+          "at": "2026-12-31T14:04:02Z",
+          "by": "voice",
+          "text": "The public review link is merged into main (PR #39). The human checked it in real browser calls on 2026-12-31."
         }
       ]
     },
@@ -717,17 +760,24 @@
     {
       "id": "EV-03",
       "title": "First eval run and CI",
-      "state": "proposed",
+      "state": "todo",
       "group": "EV",
       "deps": ["EV-02", "VO-01"],
       "at": "2026-11-03T20:43:34Z",
       "by": "agent",
-      "desc": "Run the suite, save the results as the baseline table, and run it in GitHub Actions on every pull request, failing when a check drops."
+      "desc": "Run the suite, save the results as the baseline table, and run it in GitHub Actions on every pull request, failing when a check drops.",
+      "notes": [
+        {
+          "at": "2026-12-31T15:30:24Z",
+          "by": "agent",
+          "text": "First live run on 2026-12-31 (0.43 USD): 29 of 30 graded, all database, confirmation, escalation and medical-advice checks 29/29. Not saved as baseline: book_known-es-01 ended in a JSONDecodeError, probably extra text after the simulated caller's JSON. Real failure: red_flag-es-01 said one English sentence taken from the prompt. Minor: cancel-es-01 did not point out a wrong time given by the caller."
+        }
+      ]
     },
     {
       "id": "OP-01",
       "title": "Limits and abuse protection",
-      "state": "review",
+      "state": "done",
       "group": "OP",
       "deps": ["FD-02"],
       "at": "2026-11-03T20:43:34Z",
@@ -768,6 +818,51 @@
           "at": "2026-12-27T17:57:42Z",
           "by": "codex",
           "text": "Recommendation: send back, do not accept yet. The human asked for a fresh review of PR #25 (1ad9927). Reviewer: gemini-4-neon-xhigh, read-only. It ran out of time while listing minor points, so it gave no final verdict line; it had already listed 4 blocking points. Claude checked them by reading the code. Nothing was run and nothing is fixed yet.\n\nThe PR is not merged and now conflicts with main (Makefile, config.py, server.py).\n\nTo fix:\n1. **The closing line would be cut.** VO-10 added its own polite close at 5 minutes, which can take up to about 47 s. OP-01 cuts the call 3 s after the limit, and the closing recording alone lasts 5 s. The server cap must be a later safety net.\n2. **No limit on calls at the same time.** One visitor can open their 5 daily calls at once, and many visitors can call together. This is the cap proposed on 2026-12-12, still waiting for the human's answer.\n3. **Late writes after the call is closed.** If the voice takes more than 2 s to stop, the server closes the record anyway, and nothing blocks a later log line or save. Unlikely, but it would leave a wrong record.\n4. **Failed calls.** If the voice fails at the start, the server does not hang up the browser (main has this problem too). If hanging up at the cap takes over 2 s, the call is recorded as a technical failure.\n\nMinor: a restart clears the daily counts; the proxy check misses 127.0.0.1 written as an IPv6 address, which would put all visitors in one quota.\n\nStill to test for real: Turnstile with real keys, only faked so far."
+        },
+        {
+          "at": "2026-12-27T18:14:46Z",
+          "by": "human",
+          "text": "Sent back: Correct 4 problems of the last version before merging PR #25."
+        },
+        {
+          "at": "2026-12-27T18:28:19Z",
+          "by": "claude-code",
+          "text": "The 4 problems from the send-back are fixed on feat/op-01-limits, with origin/main merged in. Not pushed; an independent review comes next.\n\n- **Goodbye at 5 minutes:** no longer cut. The server steps in only if the voice has not closed the call after its longest possible goodbye: about 58 s past the limit with the current recordings. It still ends a stuck call for every voice.\n- **Calls at the same time:** at most 5 on the server and 2 per visitor. The page says \"too many calls, try again in a few minutes\" and the refusal costs no daily quota.\n- **Late writes:** once a call is closed, nothing more can be logged or saved to it.\n- **Failed calls:** if the voice fails, the server now hangs up the browser. A slow hang-up is no longer recorded as a technical failure.\n\nChecks: make verify passes (1454 pytest + 16 node); frontend 40 tests and build pass. Offline only: Turnstile and the real voices are still untested here.\n\ncontracts.md changed, additions only: the server backstop and the hang-up rule (§7.5) and three settings (§7.6). It affects the voice lane (a new closing line must keep its name ending in _close) and OP-02 (two new settings: MAX_CONCURRENT_CALLS, CONCURRENT_CALLS_PER_VISITOR).\n\nFor you to decide: are 5 calls at once and 2 per visitor right? The cap on call attempts per minute, proposed on 2026-12-12, is not built."
+        },
+        {
+          "at": "2026-12-27T18:28:24Z",
+          "by": "claude-code",
+          "text": "Correction to my last note: the server steps in about 55 s past the 5-minute limit with the current recordings, not 58 s. Last commit: d9ff1af."
+        },
+        {
+          "at": "2026-12-27T18:55:37Z",
+          "by": "claude-code",
+          "text": "The human's answers are built on feat/op-01-limits. Not pushed; the independent review comes next.\n\n- **Approved by the human:** 5 calls at once on the server and 2 per visitor, both configurable.\n- **Attempts per minute (new):** 10 per visitor, refused attempts included, checked before Turnstile is contacted. It uses no daily quota, and the page asks the visitor to wait a minute. Set with CALL_ATTEMPTS_PER_MINUTE.\n- **Proxy address:** ::ffff:127.0.0.1 is now recognised as the local proxy, so visitors behind it no longer share a quota.\n- **Decided by the human:** daily counts are not kept across restarts. backend/README.md records this as a known limitation, with the notes on scaling.\n\nChecks: make verify passes (1461 pytest + 16 node); frontend 42 tests and build pass. With the local settings, 12 voice_bench offers in a row were accepted; no paid calls. Still untested: Turnstile with real keys and calls with the real voices.\n\ncontracts.md: one setting added to §7.6. It affects OP-02 (one more setting to deploy)."
+        },
+        {
+          "at": "2026-12-27T19:02:16Z",
+          "by": "claude-code",
+          "text": "The 4 findings of the Codex review of f25d6f7 are closed on feat/op-01-limits. Not pushed; ready for the reviewer to check the fixes.\n\n1. **A reconnection could leak a call slot (blocking): fixed.** The server refuses, with a 400 and before anything else, any offer that tries to reuse or restart a connection; our pages never do. A call is also registered and released under one fixed id.\n2. **A failed hang-up could leave the connection open (blocking): fixed.** The server then closes the connection directly, with a time limit, and logs an error if that fails too. The slot is released in every case.\n3. **Nightly reset against call-created appointments: behaviour kept, as the human decided.** The seeded appointment wins. Each appointment cancelled this way is now recorded in `changes` as `demo_reset`, under the call that created it. The database schema did not need changing.\n4. **Daily counts lost on restart (minor): accepted as a known limitation**, now also stated in contracts.md.\n\nChecks: make verify passes (1468 pytest + 16 node). The tests for 1 and 2 use real local connections and check that they really close.\n\ncontracts.md: the reset policy (§10) and the note on daily counts (§7.6). It affects the console lane: a call can now have a `demo_reset` change saved after it ended."
+        },
+        {
+          "at": "2026-12-27T19:31:32Z",
+          "by": "claude-code",
+          "text": "The 3 findings of Codex round 2 (on ad6ffa0) are closed on feat/op-01-limits. Not pushed; ready for the reviewer to check the fixes.\n\n1. **The conversation bench (flow_bench) could not start a call (blocking): fixed.** It was the only caller left out of the last change. A new offline test runs a bench call through the server, so the same mistake now fails the suite.\n2. **The WebRTC library's own close can block (not blocking): accepted by the human as a known limitation.** No code added. contracts.md §7.5 now says what happens: the server logs an error and does not wait, the voice is stopped and the slot is released. Checked by blocking the library's close, on a normal ending and at the 5-minute cap.\n3. **Refused reconnections did not count as attempts (minor): fixed.** They now use up the per-minute limit, as contracts.md says.\n\nChecks: make verify passes (1469 pytest + 16 node). flow_bench was not run with real voices, because that costs money.\n\ncontracts.md: one sentence added; no lane has to change anything."
+        },
+        {
+          "at": "2026-12-27T19:33:54Z",
+          "by": "claude-code",
+          "text": "Codex round 3 (on b53f7f6): APPROVE, with one minor wording point in contracts.md. Fixed in 30146a4: the hang-up rule now says that the voice layer is asked to cancel and gets 2 seconds to finish. No code changed. The new description for PR #25 is in ~/lanes/ops/pr-25.md; the one on GitHub is still the old one."
+        },
+        {
+          "at": "2026-12-27T19:33:54Z",
+          "by": "claude-code",
+          "text": "The work sent back on 2026-12-27 is done; starting the task only so it can go to review."
+        },
+        {
+          "at": "2026-12-27T19:33:54Z",
+          "by": "claude-code",
+          "text": "The 4 problems you sent back are fixed, and the independent review approved the result. Last commit: 30146a4 on feat/op-01-limits, not pushed.\n\n- **Goodbye at 5 minutes:** no longer cut. The server steps in only if a call is stuck, about 55 s after the limit.\n- **Limits per visitor:** 10 attempts per minute, 5 calls per day and 2 at once. The server takes 5 calls at once. All are configurable, and the page explains each refusal.\n- **Closed calls:** nothing can be logged or saved to them afterwards.\n- **Failed calls:** every ending now hangs up the browser.\n- **Nightly reset:** works as you decided, and now records each call appointment it cancels.\n\nVerified offline: make verify passes (1469 + 16 tests), and so do the 42 front-end tests and the build.\n\nFor you to do:\n1. Push the branch and replace the description of PR #25 with ~/lanes/ops/pr-25.md. The current one is out of date.\n2. Before launch: test with real Turnstile keys, make a call with the real voices and set the provider spending limits.\n\nKnown limitation you accepted: a restart clears the daily counts."
         }
       ]
     },
@@ -796,12 +891,19 @@
     {
       "id": "OP-03",
       "title": "Cost per call",
-      "state": "proposed",
+      "state": "done",
       "group": "OP",
       "deps": ["VO-04"],
       "at": "2026-11-03T20:43:34Z",
       "by": "agent",
-      "desc": "A script that reads usage from the call logs and prints dollars per call for the agent and for the eval caller, with the prices it assumes."
+      "desc": "A script that reads usage from the call logs and prints dollars per call for the agent and for the eval caller, with the prices it assumes.",
+      "notes": [
+        {
+          "at": "2026-12-31T14:04:01Z",
+          "by": "voice",
+          "text": "Cost per call is merged into main (PR #37). The human checked it in real browser calls on 2026-12-31."
+        }
+      ]
     },
     {
       "id": "EV-04",
@@ -1315,7 +1417,34 @@
       "deps": ["VO-10"],
       "at": "2026-12-27T17:32:08Z",
       "by": "codex",
-      "desc": "Not urgent. From the human's own test call after VO-10: the call works well, but two things sound odd.\n\n- **Two voices.** The recorded lines (\"un segundito\", the greeting, the closings) use the free local Kokoro voice, while Gemini speaks the rest. Record them in the Gemini voice, so the whole call sounds like one person. This needs a new clip generator and a small paid run. The human approves the cost first (D18).\n- **\"Un segundito\" too often.** Say it less, and vary it. Look at when a short silence is better than a progress line, without leaving the caller in a long silence.\n- **Morning or afternoon.** Always ask before offering a time when the caller has not said. Today the agent sometimes skips it.\n\nDone when the human listens to a full Spanish call and hears one voice, with progress lines that no longer feel repetitive, and the full text eval has been run again."
+      "desc": "Not urgent. From the human's own test call after VO-10: the call works well, but two things sound odd.\n\n- **Two voices.** The recorded lines (\"un segundito\", the greeting, the closings) use the free local Kokoro voice, while Gemini speaks the rest. Record them in the Gemini voice, so the whole call sounds like one person. This needs a new clip generator and a small paid run. The human approves the cost first (D18).\n- **\"Un segundito\" too often.** Say it less, and vary it. Look at when a short silence is better than a progress line, without leaving the caller in a long silence.\n- **Morning or afternoon.** Always ask before offering a time when the caller has not said. Today the agent sometimes skips it.\n\nDone when the human listens to a full Spanish call and hears one voice, with progress lines that no longer feel repetitive, and the full text eval has been run again.",
+      "notes": [
+        {
+          "at": "2026-12-31T13:58:46Z",
+          "by": "voice",
+          "text": "The human finds the 10 s wait before \"¿Sigue ahí?\" too long. Try 6 to 7 s and a more natural line, such as \"¿Hola? ¿Sigue ahí?\". The greeting stays uninterruptible."
+        }
+      ]
+    },
+    {
+      "id": "VO-14",
+      "title": "Recover when Gemini goes silent",
+      "state": "proposed",
+      "group": "VO",
+      "deps": ["VO-03"],
+      "at": "2026-12-31T13:58:46Z",
+      "by": "voice",
+      "desc": "When Gemini doesn't answer the caller, the call should recover instead of hanging up.\n\n- **What happened:** in a real call on 2026-12-31, Gemini connected in under 1 s but did not answer the caller's first sentence. The silence guard fired twice, 5 s apart, and hung up with the technical_close message.\n- **Why:** Gemini has `supports_nudge = False`, so the guard plays \"one moment\" but never asks the model to answer.\n- **Goal:** find a safe way to nudge Gemini Live, or give the caller a chance to repeat before hanging up.\n- **Your approval:** any change to contracts.md §7.3 needs it first."
+    },
+    {
+      "id": "CO-06",
+      "title": "Open the page in Spanish by default",
+      "state": "proposed",
+      "group": "CO",
+      "deps": ["CO-03"],
+      "at": "2026-12-31T13:58:46Z",
+      "by": "voice",
+      "desc": "The page should open in Spanish, whatever the browser's language. Today it follows the browser, so an English browser starts the call in English.\n\nKeep the EN button, the saved choice and `?lang=`."
     }
   ]
 }
