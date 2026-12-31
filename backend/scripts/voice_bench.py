@@ -21,6 +21,7 @@ happened.
 import argparse
 import asyncio
 import fractions
+import functools
 import hashlib
 import json
 import time
@@ -176,28 +177,29 @@ def mono_48k(frame: AudioFrame) -> np.ndarray:
     return to_rate(pcm.astype(np.int16), frame.sample_rate, RATE)
 
 
+@functools.cache
+def local_kokoro():
+    from kokoro_onnx import Kokoro
+    from pipecat.services.kokoro.tts import KOKORO_CACHE_DIR
+
+    return Kokoro(
+        str(KOKORO_CACHE_DIR / "kokoro-v1.0.onnx"), str(KOKORO_CACHE_DIR / "voices-v1.0.bin")
+    )
+
+
 def voice_lines(
-    conversations=CONVERSATIONS, voices=CALLER_VOICES
+    conversations=CONVERSATIONS, voices=CALLER_VOICES, lang="es"
 ) -> dict[tuple[str, str], np.ndarray]:
     """Kokoro renders each line once per caller voice; cached as 48 kHz int16 .npy."""
     CACHE.mkdir(parents=True, exist_ok=True)
     lines = {}
-    kokoro = None
     for voice in voices:
         for conversation in conversations:
             for text in conversation:
                 digest = hashlib.sha1(text.encode()).hexdigest()[:10]
                 path = CACHE / f"{voice}-{digest}.npy"
                 if not path.exists():
-                    if kokoro is None:
-                        from kokoro_onnx import Kokoro
-                        from pipecat.services.kokoro.tts import KOKORO_CACHE_DIR
-
-                        kokoro = Kokoro(
-                            str(KOKORO_CACHE_DIR / "kokoro-v1.0.onnx"),
-                            str(KOKORO_CACHE_DIR / "voices-v1.0.bin"),
-                        )
-                    samples, sr = kokoro.create(text, voice=voice, lang="es")
+                    samples, sr = local_kokoro().create(text, voice=voice, lang=lang)
                     pcm = np.interp(
                         np.arange(0, len(samples), sr / RATE), np.arange(len(samples)), samples
                     )

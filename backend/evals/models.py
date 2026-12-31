@@ -97,10 +97,19 @@ Give just the next spoken turn as JSON {"line":"...", "language":"es"} (or "en")
 When the conversation is over return JSON null. No markdown or commentary."""
 
 
-async def next_turn(model: TextModel, scenario: dict, conversation: list[dict]):
+# Added for audio runs, where a local speech engine reads the caller's lines aloud.
+SPOKEN_CALLER = """ Your line is read aloud by a speech engine. Write dates, times and
+numbers out in words, and phone numbers digit by digit in words. No symbols."""
+
+
+async def next_turn(
+    model: TextModel, scenario: dict, conversation: list[dict], *, spoken: bool = False
+):
     data = {key: scenario[key] for key in ("persona", "facts", "goal")}
     language = {"en": "English", "es": "Spanish"}[scenario["language"]]
     instructions = CALLER + f" Your starting language is {language}. Follow any planned switch."
+    if spoken:
+        instructions += SPOKEN_CALLER
     turn = await request_json(model, instructions, dict(data, conversation=conversation))
     if turn is None:
         return None

@@ -81,3 +81,73 @@ It checks for a committed `backend/evals/baseline.json` and the
 `EVALS_ANTHROPIC_API_KEY` repository secret before starting the paid run, and accepts
 an optional `max_usd` input on manual dispatch (default `1.50`). To test later pushes,
 remove the label and add it again.
+
+## Audio evals
+
+Ten scenarios through the real voice pipeline: latency, dead air and yield time, and
+whether the voice says what the clinic system gave it (contracts §12, §13, D17, D24).
+
+```bash
+make audio-evals LIVE=1 MAX_USD=1.50     # from backend/; costs money
+uv run python -m evals.audio_run --live --max-usd 0.40 --scenario info-es-01
+```
+
+Without `--live` or `--max-usd` nothing starts. `VOICE` and its models come from `.env`
+(`gemini`, `grok` or `cascade`; `openai` has no clinic tools yet). `ANTHROPIC_API_KEY` is
+always needed: the simulated caller is a text model (`EVAL_CALLER_MODEL`). Its lines are
+voiced locally with Kokoro, whose model must already be downloaded (running the server
+once with `VOICE=cascade` does it).
+
+| Scenario | What it covers |
+|---|---|
+| `book_known-es-01` | Booking for a known patient |
+| `book_known-en-01` | The same in English, after a wrong birth date |
+| `new_patient-es-01` | Registration and booking in one save |
+| `move-es-01` | Moving an appointment |
+| `move-en-01` | Moving one, with a "No, wait" at the read-back |
+| `cancel-en-01` | Cancelling one appointment |
+| `urgent-es-01` | Triage, then an urgency slot |
+| `red_flag-en-01` | The recorded emergency instruction |
+| `info-es-01` | Prices, insurance and payment |
+| `message-en-01` | A message for the front desk |
+
+**How a call runs.** Each scenario is a loopback WebRTC call to the call server's own
+`run_call`, inside this process, as in `scripts/flow_bench.py`. It does not call a running
+server: `/api/offer` takes neither the scenario's call clock nor its disposable diary. The
+network between a real caller and the server is therefore not in these figures. Once per
+call, except on red flags, the caller talks over the agent's first answer to ask for a
+repeat, which is what measures yield time. It waits out recorded phrases and running
+tools, and does not interrupt an answer shorter than 0.8 s or a pending read-back.
+
+**Spending.** A model without a price in `scripts/call_costs.py` stops the run before it
+starts. A call starts only if the money left covers an estimate of one that runs to
+`MAX_CALL_SECS`, scaled for the brain model, and hangs up if the run gets within $0.05 of
+the cap. A brain request that times out reports no usage, so if the provider bills it,
+neither the cap nor the report counts it. With `VOICE=grok` that reserve is about
+$0.45, so ten calls need a higher `MAX_USD`. Scenarios left out appear as budget errors.
+
+**What comes out.** `data/evals/audio-*/` gets the call logs, `results.json` and
+`report.md`, whose first two tables are ready for the README. Both are rewritten after
+every scenario, so an interrupted run keeps what it paid for. Exit codes are 0 when every
+scenario passes the deterministic checks of the text evals, 1 when one fails, errors or
+does not run, and 2 for a refused start. The text evals' judge does not run here.
+
+- **Latency** comes with its overlap rate, answered turns and unanswered turns. *Heard* is
+  measured at the simulated caller, from the end of its line to the first agent audio, a
+  hold phrase included. *Server* comes from the recorder's `audio_metrics`; its p50, p90
+  and p95 pool the turns in the recorder's `timing.json`, because medians of calls cannot
+  be pooled. A call whose timing disagrees with its event is an error, not a figure.
+- **Dead air** includes silences over 3 s that the simulated caller caused while preparing
+  its line. The report gives their total.
+- **Read-back mismatches** compare each saved change with what the agent said since staging
+  it: date and time as in contracts §5.12, plus a wrong price, practitioner or new
+  patient's name.
+- **Facts no tool result or fixed phrase gave** are the dates, times, prices and names of
+  §12. The report splits them: said first by the caller, present in the agent's prompt
+  (catalogue and calendar), or **invented**, when nobody gave them.
+
+Both checks read transcripts, so a transcription error can look like a wrong fact, and the
+report quotes the text for a human to judge. They miss a price said without a currency, and
+an unknown name that opens a sentence without a title. Opening hours said along with a
+correct read-back count as a wrong time, as in the live check of §5.12. Neither changes a call (D17), but a
+logged `readback_mismatch` fails the scenario's `flags` check, as in the text evals.
