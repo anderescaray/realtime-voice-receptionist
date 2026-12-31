@@ -35,6 +35,17 @@ MERGE_GAP_SECS = 0.30
 UNDERRUN_GAP_SECS = 0.10
 DEAD_AIR_GAP_SECS = 3.0
 
+# Caller chunk placement (contracts §9.1).
+# Lag repaid in front of a quiet chunk: one 20 ms chunk, so ordinary jitter moves nothing and
+# the next speech onset still lands well within 50 ms of its true time.
+CALLER_SOFT_LAG_SECS = 0.02
+# Lag repaid even in front of speech: well above network and event-loop jitter, so more than
+# this is a real interruption. It is also the most a chunk may sit ahead of its spoken time.
+CALLER_HARD_LAG_SECS = 0.25
+# How far ahead to look for held-up audio, which may be released in several batches. Long enough
+# to see a split burst whole, short enough that a clock 0.1% slow shifts a chunk by only 2 ms.
+CALLER_LOOKAHEAD_SECS = 2.0
+
 
 def to_mono_24k(audio: bytes, sample_rate: int, num_channels: int = 1) -> np.ndarray:
     """Convert raw PCM16 little-endian audio of any rate/channels to mono 24 kHz int16."""
@@ -83,6 +94,45 @@ def lay_out_timeline(
     for start, pcm in placed:
         out[start : start + len(pcm)] = pcm
     return out
+
+
+def _rms(pcm: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2)))
+
+
+def place_caller_chunks(
+    chunks: list[tuple[float, np.ndarray]], *, rate: int = RECORDING_RATE
+) -> list[tuple[float, np.ndarray]]:
+    """Re-time caller chunks so a continuous microphone stream stays continuous.
+
+    Arrival times carry jitter and the drift between the microphone's clock and ours, so placing
+    each chunk at its arrival cuts tiny gaps into speech. Chunks go back to back instead, and
+    the lag this builds up becomes silence only before a quiet chunk, where it cannot be heard,
+    or once it exceeds the hard limit: the stream stopped, or drift met no pause for that long.
+    """
+    chunks = [(at, pcm) for at, pcm in chunks if len(pcm)]
+    if not chunks:
+        return []
+    arrivals = np.array([at for at, _ in chunks]) * rate
+    lengths = np.array([len(pcm) for _, pcm in chunks])
+    queued = np.cumsum(lengths) - lengths  # samples ahead of each chunk
+    origins = arrivals - queued  # where the stream would have to start for each to be on time
+    window_ends = np.searchsorted(arrivals, arrivals + CALLER_LOOKAHEAD_SECS * rate, side="right")
+
+    placed: list[tuple[float, np.ndarray]] = []
+    end = 0
+    for i, (_, pcm) in enumerate(chunks):
+        # A chunk was spoken before the ones behind it, so its spoken time is early enough for
+        # all of them to fit before they arrive. For audio on time that is its own arrival.
+        spoken = max(0, round(float(np.min(origins[i : window_ends[i]])) + int(queued[i])))
+        lag = spoken - end
+        quiet = _rms(pcm) < VOICED_RMS
+        limit = CALLER_SOFT_LAG_SECS if quiet else CALLER_HARD_LAG_SECS
+        # The first chunk has nothing to follow, so it always starts at its spoken time.
+        start = spoken if i == 0 or lag > limit * rate else end
+        placed.append((start / rate, pcm))
+        end = start + len(pcm)
+    return placed
 
 
 def detect_speech_segments(
@@ -459,8 +509,7 @@ class CallRecorder(BaseObserver):
             self._agent_delivery_end = max(self._agent_delivery_end, chunk_end)
         else:
             # Start delivery tracking once voiced audio starts leaving the transport.
-            rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2)))
-            if rms >= VOICED_RMS:
+            if _rms(pcm) >= VOICED_RMS:
                 self._agent_delivery_end = chunk_end
 
     async def on_push_frame(self, data: FramePushed) -> None:
@@ -487,7 +536,11 @@ class CallRecorder(BaseObserver):
         agent_chunks: list[tuple[float, np.ndarray]],
         underruns: list[float],
     ) -> tuple[Path, Path, float, dict[str, Any]]:
-        left = lay_out_timeline(caller_chunks, rate=RECORDING_RATE, duration_secs=duration_secs)
+        left = lay_out_timeline(
+            place_caller_chunks(caller_chunks), rate=RECORDING_RATE, duration_secs=duration_secs
+        )
+        # The agent is paced by our own output on this clock and catches up after a late chunk,
+        # so its lateness never adds up, and a gap here is a delivery gap worth seeing.
         right = lay_out_timeline(agent_chunks, rate=RECORDING_RATE, duration_secs=duration_secs)
         wav_path = self._recordings_dir / f"{self.session.call_id}.wav"
         timing_path = self._recordings_dir / f"{self.session.call_id}.timing.json"
