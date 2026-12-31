@@ -27,6 +27,7 @@ from pipecat.transports.base_transport import TransportParams
 
 from app import config, console_api
 from app.recorder import (
+    CALLER_LOOKAHEAD_SECS,
     RECORDING_RATE,
     CallRecorder,
     compute_audio_metrics,
@@ -567,16 +568,27 @@ ROOM_LEVEL = 20  # quiet but never zero, so every zero in the output is inserted
 
 
 def caller_call(levels: list[int], *, drift: float = 0.0, jitter: float = 0.008, start=0.5):
-    """`(arrival, pcm)` for a microphone that never pauses, seen by a clock `drift` too fast."""
+    """`(arrival, pcm)` for a microphone that never pauses, seen by a clock `drift` too fast.
+
+    Every chunk holds different noise, so a lost, repeated or swapped chunk changes the audio.
+    """
     rng = np.random.default_rng(7)
-    square = np.where(np.arange(CHUNK) % 48 < 24, 1, -1)
-    return [
-        (
-            start + k * 0.02 * (1 + drift) + rng.uniform(0, jitter),
-            (level * square).astype(np.int16),
-        )
-        for k, level in enumerate(levels)
-    ]
+    chunks = []
+    for k, level in enumerate(levels):
+        size = rng.integers(level // 2, level * 3 // 2, CHUNK)
+        pcm = (size * rng.choice([-1, 1], CHUNK)).astype(np.int16)
+        chunks.append((start + k * 0.02 * (1 + drift) + rng.uniform(0, jitter), pcm))
+    assert len({pcm.tobytes() for _, pcm in chunks}) == len(chunks)
+    return chunks
+
+
+def held_up(chunks, *batches: tuple[int, int, float]):
+    """Deliver chunks `[first, last)` of each batch together, at the given time."""
+    out = list(chunks)
+    for first, last, at in batches:
+        out[first:last] = [(at, pcm) for _, pcm in chunks[first:last]]
+    assert [at for at, _ in out] == sorted(at for at, _ in out)
+    return out
 
 
 def speech_and_pauses(turns: int = 8) -> list[int]:
@@ -642,16 +654,42 @@ def test_caller_dropout_stays_as_silence_at_its_true_position(tmp_path, monkeypa
     assert starts[100] == pytest.approx(chunks[100][0], abs=0.02)
 
 
-@pytest.mark.parametrize("stalled", [8, 50])
-def test_caller_burst_after_a_stall_keeps_all_audio_and_the_clock(tmp_path, monkeypatch, stalled):
-    """Audio held up and then delivered at once is continuous speech, not a dropout."""
-    chunks = caller_call([SPEECH_LEVEL] * 200)
-    released = chunks[100 + stalled][0]
-    on_time = [at for at, _ in chunks]
-    chunks[100 : 100 + stalled] = [(released, pcm) for _, pcm in chunks[100 : 100 + stalled]]
+# Chunk k is spoken at k * 0.02 s; each batch is (first chunk, last chunk, arrival).
+STALLS = {
+    "short": [(50, 58, 1.16)],
+    "one second": [(50, 100, 2.0)],
+    "1.8 s": [(50, 140, 2.8)],
+    "split burst": [(50, 60, 2.0), (60, 115, 2.3)],
+    "three in a row": [(50, 100, 2.0), (100, 150, 3.0), (150, 200, 4.0)],
+}
+
+
+@pytest.mark.parametrize("batches", STALLS.values(), ids=STALLS.keys())
+def test_caller_audio_held_up_and_delivered_late_goes_where_it_was_spoken(
+    tmp_path, monkeypatch, batches
+):
+    on_time = caller_call([SPEECH_LEVEL] * 300, jitter=0.0, start=0.0)
+    chunks = held_up(on_time, *batches)
     starts = chunk_starts(record_left(tmp_path, monkeypatch, chunks), chunks)
     assert silence_before(starts).max() <= 1e-6
-    assert np.abs(starts - np.array(on_time)).max() <= 0.05
+    assert np.abs(starts - np.array([at for at, _ in on_time])).max() <= 0.001
+
+
+def test_first_caller_chunk_is_not_pulled_to_the_call_start(tmp_path, monkeypatch):
+    chunks = caller_call([SPEECH_LEVEL] * 20, jitter=0.0, start=0.2)
+    left = record_left(tmp_path, monkeypatch, chunks)
+    starts = chunk_starts(left, chunks)
+    assert starts[0] == pytest.approx(0.2, abs=0.001)
+    assert starts[-1] + 0.02 == pytest.approx(0.6, abs=0.001)
+
+
+def test_five_minute_call_with_small_drift_has_no_silence_inside_speech(tmp_path, monkeypatch):
+    levels = speech_and_pauses(143)[:15_000]
+    chunks = caller_call(levels, drift=0.001)
+    starts = chunk_starts(record_left(tmp_path, monkeypatch, chunks), chunks)
+    speech = np.array(levels) == SPEECH_LEVEL
+    assert silence_before(starts)[speech[1:] & speech[:-1]].max() <= 1e-6
+    assert np.abs(starts - np.array([at for at, _ in chunks])).max() <= 0.05
 
 
 def test_caller_burst_at_call_start_loses_nothing(tmp_path, monkeypatch):
@@ -667,8 +705,9 @@ def test_caller_audio_is_kept_whole_when_our_clock_runs_slow(tmp_path, monkeypat
     chunks = caller_call(levels, drift=-0.01)
     starts = chunk_starts(record_left(tmp_path, monkeypatch, chunks), chunks)
     assert silence_before(starts).max() <= 1e-6
-    drift_secs = 0.01 * len(levels) * 0.02
-    assert starts[-1] - chunks[-1][0] == pytest.approx(drift_secs, abs=0.01)
+    # The first chunk starts early by the drift within the lookahead, which offsets the rest.
+    late_secs = 0.01 * (len(levels) * 0.02 - CALLER_LOOKAHEAD_SECS)
+    assert starts[-1] - chunks[-1][0] == pytest.approx(late_secs, abs=0.01)
 
 
 def test_agent_delivery_gap_stays_visible_and_counts_as_underrun(tmp_path, monkeypatch):

@@ -40,11 +40,11 @@ DEAD_AIR_GAP_SECS = 3.0
 # the next speech onset still lands well within 50 ms of its true time.
 CALLER_SOFT_LAG_SECS = 0.02
 # Lag repaid even in front of speech: well above network and event-loop jitter, so more than
-# this is a real interruption. It is also the most a chunk may run behind the timing clock.
+# this is a real interruption. It is also the most a chunk may sit ahead of its spoken time.
 CALLER_HARD_LAG_SECS = 0.25
-# How far ahead to look for audio that was held up and then delivered at once. Long enough to
-# drain a backlog of some seconds, short enough that a 1% slow clock shifts it by under 3 ms.
-CALLER_BURST_WINDOW_SECS = 0.25
+# How far ahead to look for held-up audio, which may be released in several batches. Long enough
+# to see a split burst whole, short enough that a clock 0.1% slow shifts a chunk by only 2 ms.
+CALLER_LOOKAHEAD_SECS = 2.0
 
 
 def to_mono_24k(audio: bytes, sample_rate: int, num_channels: int = 1) -> np.ndarray:
@@ -117,20 +117,19 @@ def place_caller_chunks(
     lengths = np.array([len(pcm) for _, pcm in chunks])
     queued = np.cumsum(lengths) - lengths  # samples ahead of each chunk
     origins = arrivals - queued  # where the stream would have to start for each to be on time
-    window_ends = np.searchsorted(
-        arrivals, arrivals + CALLER_BURST_WINDOW_SECS * rate, side="right"
-    )
+    window_ends = np.searchsorted(arrivals, arrivals + CALLER_LOOKAHEAD_SECS * rate, side="right")
 
     placed: list[tuple[float, np.ndarray]] = []
     end = 0
     for i, (_, pcm) in enumerate(chunks):
-        # A chunk was spoken before the ones behind it, so when they arrive together its true
-        # time is earlier than its arrival: early enough for all of them to fit.
-        due = round(float(np.min(origins[i : window_ends[i]])) + int(queued[i]))
-        lag = due - end
+        # A chunk was spoken before the ones behind it, so its spoken time is early enough for
+        # all of them to fit before they arrive. For audio on time that is its own arrival.
+        spoken = max(0, round(float(np.min(origins[i : window_ends[i]])) + int(queued[i])))
+        lag = spoken - end
         quiet = _rms(pcm) < VOICED_RMS
         limit = CALLER_SOFT_LAG_SECS if quiet else CALLER_HARD_LAG_SECS
-        start = due if lag > limit * rate else end
+        # The first chunk has nothing to follow, so it always starts at its spoken time.
+        start = spoken if i == 0 or lag > limit * rate else end
         placed.append((start / rate, pcm))
         end = start + len(pcm)
     return placed
