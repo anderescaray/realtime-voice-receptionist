@@ -557,3 +557,132 @@ async def test_voice_none_writes_no_recording_and_connected_empty_call_records_c
     wav_path, timing_path, metrics = saved
     assert wav_path.is_file() and timing_path.is_file()
     assert metrics["turns"] == 0 and metrics["unanswered_turns"] == 0
+
+
+# --- Caller chunk placement (contracts §9.1) ---------------------------------
+
+CHUNK = 480  # 20 ms at 24 kHz
+SPEECH_LEVEL = 3000
+ROOM_LEVEL = 20  # quiet but never zero, so every zero in the output is inserted silence
+
+
+def caller_call(levels: list[int], *, drift: float = 0.0, jitter: float = 0.008, start=0.5):
+    """`(arrival, pcm)` for a microphone that never pauses, seen by a clock `drift` too fast."""
+    rng = np.random.default_rng(7)
+    square = np.where(np.arange(CHUNK) % 48 < 24, 1, -1)
+    return [
+        (
+            start + k * 0.02 * (1 + drift) + rng.uniform(0, jitter),
+            (level * square).astype(np.int16),
+        )
+        for k, level in enumerate(levels)
+    ]
+
+
+def speech_and_pauses(turns: int = 8) -> list[int]:
+    return ([ROOM_LEVEL] * 30 + [SPEECH_LEVEL] * 75) * turns  # 0.6 s pause, 1.5 s speech
+
+
+def record_left(tmp_path, monkeypatch, chunks) -> np.ndarray:
+    s = make_session(tmp_path)
+    rec = CallRecorder(s, recordings_dir=tmp_path / "rec")
+    for at, pcm in chunks:
+        rec.record_caller(at, pcm.tobytes(), RECORDING_RATE)
+    monkeypatch.setattr(s, "elapsed", lambda: chunks[-1][0])
+    wav_path, _, _ = rec.save()
+    with wave.open(str(wav_path), "rb") as wav:
+        return np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")[::2]
+
+
+def chunk_starts(left: np.ndarray, chunks) -> np.ndarray:
+    """Start of every chunk in seconds, after checking that all audio is there, in order."""
+    kept = np.flatnonzero(left)
+    assert np.array_equal(left[kept], np.concatenate([pcm for _, pcm in chunks]))
+    return kept[::CHUNK] / RECORDING_RATE
+
+
+def silence_before(starts: np.ndarray) -> np.ndarray:
+    """Seconds of silence inserted before each chunk but the first."""
+    return np.diff(starts) - CHUNK / RECORDING_RATE
+
+
+@pytest.mark.parametrize("drift", [0.0, 0.01, 0.10])
+def test_caller_speech_has_no_gaps_and_stays_on_the_clock(tmp_path, monkeypatch, drift):
+    levels = speech_and_pauses()
+    chunks = caller_call(levels, drift=drift)
+    starts = chunk_starts(record_left(tmp_path, monkeypatch, chunks), chunks)
+
+    speech = np.array(levels) == SPEECH_LEVEL
+    inside_speech = speech[1:] & speech[:-1]
+    assert np.count_nonzero(silence_before(starts)[inside_speech] > 1e-6) == 0
+
+    offsets = starts - np.array([at for at, _ in chunks])
+    assert np.abs(offsets).max() <= 0.25 + 1e-3
+    onsets = np.flatnonzero(speech[1:] & ~speech[:-1]) + 1
+    assert len(onsets) == 8
+    assert np.abs(offsets[onsets]).max() <= 0.05
+
+
+def test_caller_offset_stays_bounded_when_speech_never_pauses(tmp_path, monkeypatch):
+    chunks = caller_call([SPEECH_LEVEL] * 500, drift=0.10)  # 10 s, 1 s of drift
+    starts = chunk_starts(record_left(tmp_path, monkeypatch, chunks), chunks)
+    offsets = starts - np.array([at for at, _ in chunks])
+    assert np.abs(offsets).max() <= 0.25 + 1e-3
+    # Rare, large corrections instead of one per chunk.
+    assert np.count_nonzero(silence_before(starts) > 1e-6) <= 4
+
+
+def test_caller_dropout_stays_as_silence_at_its_true_position(tmp_path, monkeypatch):
+    chunks = caller_call([SPEECH_LEVEL] * 200)
+    del chunks[100:150]  # one second that never arrives
+    starts = chunk_starts(record_left(tmp_path, monkeypatch, chunks), chunks)
+    gaps = silence_before(starts)
+    assert np.flatnonzero(gaps > 1e-6).tolist() == [99]
+    assert gaps[99] == pytest.approx(1.0, abs=0.02)
+    assert starts[100] == pytest.approx(chunks[100][0], abs=0.02)
+
+
+@pytest.mark.parametrize("stalled", [8, 50])
+def test_caller_burst_after_a_stall_keeps_all_audio_and_the_clock(tmp_path, monkeypatch, stalled):
+    """Audio held up and then delivered at once is continuous speech, not a dropout."""
+    chunks = caller_call([SPEECH_LEVEL] * 200)
+    released = chunks[100 + stalled][0]
+    on_time = [at for at, _ in chunks]
+    chunks[100 : 100 + stalled] = [(released, pcm) for _, pcm in chunks[100 : 100 + stalled]]
+    starts = chunk_starts(record_left(tmp_path, monkeypatch, chunks), chunks)
+    assert silence_before(starts).max() <= 1e-6
+    assert np.abs(starts - np.array(on_time)).max() <= 0.05
+
+
+def test_caller_burst_at_call_start_loses_nothing(tmp_path, monkeypatch):
+    chunks = [(0.0, pcm) for _, pcm in caller_call([SPEECH_LEVEL] * 10)]
+    starts = chunk_starts(record_left(tmp_path, monkeypatch, chunks), chunks)
+    assert starts[0] == 0.0
+    assert silence_before(starts).max() <= 1e-6
+
+
+def test_caller_audio_is_kept_whole_when_our_clock_runs_slow(tmp_path, monkeypatch):
+    """More audio than clock time: nothing is dropped, so the channel runs late by the drift."""
+    levels = speech_and_pauses()
+    chunks = caller_call(levels, drift=-0.01)
+    starts = chunk_starts(record_left(tmp_path, monkeypatch, chunks), chunks)
+    assert silence_before(starts).max() <= 1e-6
+    drift_secs = 0.01 * len(levels) * 0.02
+    assert starts[-1] - chunks[-1][0] == pytest.approx(drift_secs, abs=0.01)
+
+
+def test_agent_delivery_gap_stays_visible_and_counts_as_underrun(tmp_path, monkeypatch):
+    s = make_session(tmp_path)
+    rec = CallRecorder(s, recordings_dir=tmp_path / "rec")
+    voiced = np.full(CHUNK, SPEECH_LEVEL, dtype=np.int16)
+    for at in (1.0, 1.02, 1.24, 1.26):  # 200 ms stall, below the caller's hard limit
+        rec.record_agent(at, voiced.tobytes(), RECORDING_RATE)
+    monkeypatch.setattr(s, "elapsed", lambda: 1.5)
+    wav_path, _, metrics = rec.save()
+    with wave.open(str(wav_path), "rb") as wav:
+        right = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")[1::2]
+    gap = right[round(1.04 * RECORDING_RATE) : round(1.24 * RECORDING_RATE)]
+    assert not gap.any()
+    assert right[round(1.24 * RECORDING_RATE)] == SPEECH_LEVEL
+    assert rec.underruns == [1.04]
+    assert metrics["underruns"] == 1
