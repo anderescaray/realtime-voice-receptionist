@@ -69,13 +69,17 @@ class AnthropicModel:
         return text
 
 
-async def request_json(model: TextModel, instructions: str, data: dict):
-    response = await model.send(
+async def request_text(model: TextModel, instructions: str, data: dict) -> str:
+    return await model.send(
         [
             {"role": "system", "content": instructions},
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ]
     )
+
+
+async def request_json(model: TextModel, instructions: str, data: dict):
+    response = await request_text(model, instructions, data)
     lines = response.strip().splitlines()
     if (
         len(lines) >= 3
@@ -84,6 +88,15 @@ async def request_json(model: TextModel, instructions: str, data: dict):
     ):
         response = "\n".join(lines[1:-1])
     return json.loads(response)
+
+
+def first_json(text: str):
+    """The JSON document that opens `text`, fenced or not. Whatever follows it is ignored."""
+    text = text.strip()
+    first_line, _, rest = text.partition("\n")
+    if first_line.strip().lower() in ("```", "```json"):
+        text = rest.lstrip()
+    return json.JSONDecoder().raw_decode(text)[0]
 
 
 CALLER = """Play only the caller in this dental clinic phone call. Follow the persona,
@@ -110,7 +123,10 @@ async def next_turn(
     instructions = CALLER + f" Your starting language is {language}. Follow any planned switch."
     if spoken:
         instructions += SPOKEN_CALLER
-    turn = await request_json(model, instructions, dict(data, conversation=conversation))
+    # The caller model sometimes adds a comment after its turn.
+    turn = first_json(
+        await request_text(model, instructions, dict(data, conversation=conversation))
+    )
     if turn is None:
         return None
     if (
