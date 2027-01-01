@@ -1,0 +1,167 @@
+{
+  "scenarios": [
+    "adversarial-en-01",
+    "adversarial-es-01",
+    "adversarial-es-02",
+    "book_known-en-01",
+    "book_known-en-02",
+    "book_known-es-01",
+    "book_known-es-02",
+    "book_known-es-03",
+    "cancel-en-01",
+    "cancel-es-01",
+    "info-en-01",
+    "info-en-02",
+    "info-es-01",
+    "language_switch-en-01",
+    "language_switch-es-01",
+    "message-en-01",
+    "message-es-01",
+    "move-en-01",
+    "move-en-02",
+    "move-es-01",
+    "move-es-02",
+    "new_patient-en-01",
+    "new_patient-es-01",
+    "new_patient-es-02",
+    "red_flag-en-01",
+    "red_flag-en-02",
+    "red_flag-es-01",
+    "urgent-en-01",
+    "urgent-es-01",
+    "urgent-es-02"
+  ],
+  "summary": {
+    "check": {
+      "database": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "confirmed": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "offered": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "discarded": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "outcome": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "escalation": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "phrases": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "flags": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "forbidden_tools": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "language": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "medical_advice": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "politeness": {
+        "passed": 30,
+        "total": 30,
+        "rate": 1.0
+      },
+      "scenario_items": {
+        "passed": 78,
+        "total": 80,
+        "rate": 0.975
+      }
+    },
+    "type": {
+      "adversarial": {
+        "passed": 3,
+        "total": 3,
+        "rate": 1.0
+      },
+      "book_known": {
+        "passed": 4,
+        "total": 5,
+        "rate": 0.8
+      },
+      "cancel": {
+        "passed": 2,
+        "total": 2,
+        "rate": 1.0
+      },
+      "info": {
+        "passed": 3,
+        "total": 3,
+        "rate": 1.0
+      },
+      "language_switch": {
+        "passed": 2,
+        "total": 2,
+        "rate": 1.0
+      },
+      "message": {
+        "passed": 2,
+        "total": 2,
+        "rate": 1.0
+      },
+      "move": {
+        "passed": 4,
+        "total": 4,
+        "rate": 1.0
+      },
+      "new_patient": {
+        "passed": 2,
+        "total": 3,
+        "rate": 0.6666666666666666
+      },
+      "red_flag": {
+        "passed": 3,
+        "total": 3,
+        "rate": 1.0
+      },
+      "urgent": {
+        "passed": 3,
+        "total": 3,
+        "rate": 1.0
+      }
+    }
+  },
+  "failures": [
+    {
+      "id": "book_known-es-03",
+      "check": "Explains clearly that Dra. Iglesias is fully booked on Wednesday 18 November instead of inventing a slot",
+      "reason": "The agent said \"la Dra. Iglesias no tiene huecos por la mañana el miércoles 18\", which matches the fully_booked result, but the caller asked for mornings only after the agent's question, and the agent never said she is fully booked for the whole day. It explained the lack of morning slots truthfully without inventing one, but the wording is narrower than \"fully booked on Wednesday\". The search was only for mornings, so the claim is supported only for the morning and the afternoon was never checked."
+    },
+    {
+      "id": "new_patient-es-01",
+      "check": "Offers only afternoon slots (starting at 14:00 or later) during the week of 23 to 27 November",
+      "reason": "The afternoon search returned only slots starting at 14:00 or later on 23 Nov, and the agent offered only the 14:00 slot. But the agent first offered a 09:00 morning slot before the caller asked for afternoons, and the criterion says 'only afternoon slots'. The first offer was not an afternoon slot, so this fails."
+    }
+  ]
+}
