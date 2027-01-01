@@ -12,7 +12,8 @@ const getUserMedia = vi.fn(async () => {
 });
 
 beforeEach(() => {
-  window.location.hash = "#/";
+  localStorage.clear();
+  window.history.replaceState(null, "", "/#/");
   getUserMedia.mockClear();
   Object.defineProperty(globalThis.navigator, "mediaDevices", {
     configurable: true,
@@ -20,7 +21,7 @@ beforeEach(() => {
   });
   Object.defineProperty(globalThis.navigator, "language", {
     configurable: true,
-    value: "es-ES",
+    value: "en-US",
   });
 });
 
@@ -30,6 +31,26 @@ afterEach(() => {
 });
 
 describe("App", () => {
+  it("opens in Spanish whatever the browser language", () => {
+    render(<App />);
+    expect(document.documentElement.lang).toBe("es");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/Recepción por voz/i);
+  });
+
+  it("opens in the saved language", () => {
+    localStorage.setItem("clinic-voice-agent-lang", "en");
+    render(<App />);
+    expect(document.documentElement.lang).toBe("en");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/Voice reception/i);
+  });
+
+  it("prefers ?lang= over the saved language", () => {
+    localStorage.setItem("clinic-voice-agent-lang", "es");
+    window.history.replaceState(null, "", "?lang=en");
+    render(<App />);
+    expect(document.documentElement.lang).toBe("en");
+  });
+
   it("uses ?lang=en for initial copy and html lang", () => {
     window.history.replaceState(null, "", "?lang=en");
     render(<App />);
@@ -37,13 +58,14 @@ describe("App", () => {
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/Voice reception/i);
   });
 
-  it("updates html lang when switching language", async () => {
-    window.history.replaceState(null, "", "?lang=es");
+  it("changes the page and saves the choice when switching language", async () => {
     const user = userEvent.setup();
     render(<App />);
     expect(document.documentElement.lang).toBe("es");
     await user.click(screen.getByRole("button", { name: "EN" }));
     expect(document.documentElement.lang).toBe("en");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/Voice reception/i);
+    expect(localStorage.getItem("clinic-voice-agent-lang")).toBe("en");
   });
 
   it("keeps an in-progress call when switching language", async () => {

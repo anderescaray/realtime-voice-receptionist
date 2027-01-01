@@ -150,13 +150,6 @@ export function t(lang: Lang, key: MessageKey): string {
   return messages[lang][key];
 }
 
-export function defaultLangFromBrowser(): Lang {
-  if (typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("en")) {
-    return "en";
-  }
-  return "es";
-}
-
 export function langFromSearch(search: string): Lang | null {
   const params = new URLSearchParams(search);
   const lang = params.get("lang");
@@ -190,7 +183,7 @@ export function resolveInitialLang(): Lang {
   if (fromUrl) return fromUrl;
   const stored = readStoredLang();
   if (stored) return stored;
-  return defaultLangFromBrowser();
+  return "es";
 }
 
 export function parseReviewDays(raw: string | undefined, fallback = 7): number {
