@@ -1,6 +1,7 @@
 """Model boundary for the simulated caller and transcript judge."""
 
 import json
+import re
 from pathlib import Path
 from typing import Protocol
 
@@ -92,10 +93,7 @@ async def request_json(model: TextModel, instructions: str, data: dict):
 
 def first_json(text: str):
     """The JSON document that opens `text`, fenced or not. Whatever follows it is ignored."""
-    text = text.strip()
-    first_line, _, rest = text.partition("\n")
-    if first_line.strip().lower() in ("```", "```json"):
-        text = rest.lstrip()
+    text = re.sub(r"\A```(json)?\s*[\r\n]\s*", "", text.strip(), flags=re.IGNORECASE)
     return json.JSONDecoder().raw_decode(text)[0]
 
 

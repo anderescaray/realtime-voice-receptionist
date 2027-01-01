@@ -122,6 +122,8 @@ TURN = '{"line": "Sí, {vale}", "language": "es"}'
         f"{TURN}\n\n{TURN.replace('vale', 'otra')}",
         f"```json\n{TURN}\n```",
         f"```json\n{TURN}\n```\n\nThe caller accepts the slot.",
+        f"```JSON\r\n{TURN}\r\n```",
+        f"```json\r{TURN}\r```",
     ],
 )
 async def test_caller_turn_is_the_first_json_document(reply):
