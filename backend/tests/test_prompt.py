@@ -86,6 +86,15 @@ def test_brain_prompt_holds_the_rules_that_matter(catalogue: clinic.Catalogue) -
     assert "at least two hours from now" in text
 
 
+def test_emergency_follow_up_is_in_the_callers_language(catalogue: clinic.Catalogue) -> None:
+    section = prompt.brain_prompt(NOW, "es", catalogue).split("# 5. URGENT PAIN", 1)[1]
+    bullets = " ".join(section.split("# 6. ", 1)[0].split()).split(" - ")
+    rules = [b for b in bullets if "cannot replace the emergency department now" in b]
+    assert len(rules) == 1
+    assert "in the caller's language" in rules[0]
+    assert '"La atención dental no puede sustituir a urgencias ahora."' in rules[0]
+
+
 def test_brain_prompt_states_message_taken_precedence(catalogue: clinic.Catalogue) -> None:
     """The no-action rule puts message_taken after take_message, below emergency_referred (§5.7)."""
     brain = prompt.brain_prompt(NOW, "en", catalogue)
