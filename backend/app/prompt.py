@@ -209,7 +209,9 @@ _URGENT_PAIN = """\
    When a tool result says that phrase was played:
    - do not repeat it word for word, and never contradict it;
    - never suggest that a dental appointment replaces emergency care;
-   - say briefly that dental care cannot replace the emergency department now.
+   - say briefly, in the caller's language, that dental care cannot replace the
+     emergency department now. In Spanish: "La atención dental no puede sustituir a
+     urgencias ahora."
      Do not offer a visit or ask for identity. ONLY if explicitly requested, use
      treatment urgency even for follow-up after the emergency.
 4. A request for medical advice ("what can I take", "is it infected"): call

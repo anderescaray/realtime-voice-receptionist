@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from evals.models import judge
+from evals.models import judge, next_turn
 from evals.scenarios import load_scenarios, validate_shape
 from evals.simulator import events, seed_database, simulate, transcript
 
@@ -101,6 +101,73 @@ async def test_fenced_json(tag):
             return f'  ```{tag}\n{{"ok":true}}\n```\n'
 
     assert await request_json(Fenced(), "", {}) == {"ok": True}
+
+
+class Raw:
+    def __init__(self, reply):
+        self.reply = reply
+
+    async def send(self, messages):
+        return self.reply
+
+
+TURN = '{"line": "Sí, {vale}", "language": "es"}'
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        TURN,
+        f"{TURN}\n\nThe caller accepts the slot.",
+        f"{TURN}\n\n{TURN.replace('vale', 'otra')}",
+        f"```json\n{TURN}\n```",
+        f"```json\n{TURN}\n```\n\nThe caller accepts the slot.",
+        f"```JSON\r\n{TURN}\r\n```",
+        f"```json\r{TURN}\r```",
+    ],
+)
+async def test_caller_turn_is_the_first_json_document(reply):
+    assert await next_turn(Raw(reply), scenario("info-es-01"), []) == ("Sí, {vale}", "es")
+
+
+@pytest.mark.parametrize(
+    "reply", ["null", "null\n\nThe call is over.", "```json\nnull\n```\nDone."]
+)
+async def test_caller_hangs_up_with_or_without_commentary(reply):
+    assert await next_turn(Raw(reply), scenario("info-es-01"), []) is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "",
+        " \n ",
+        "```json\n```",
+        f"Here is the turn: {TURN}",
+        f"Here is the turn:\n```json\n{TURN}\n```",
+        TURN[:-1],
+        TURN[:12],
+        f"```json\n{TURN[:-1]}\n```",
+        f"[{TURN}]",
+        '"Sí, vale"',
+        '{"language": "es"}',
+        '{"line": 3, "language": "es"}',
+        '{"line": "Oui", "language": "fr"}\n\nCommentary',
+        '{"line": "Sí"}',
+        '{"line": "  ", "language": "es"}\n\nCommentary',
+    ],
+)
+async def test_bad_caller_turn_is_rejected(reply):
+    # JSONDecodeError is a ValueError.
+    with pytest.raises(ValueError):
+        await next_turn(Raw(reply), scenario("info-es-01"), [])
+
+
+async def test_judge_still_rejects_text_after_its_json():
+    s = scenario("info-en-01")
+    grades = [{"pass": True, "reason": "Fine"}] * (3 + len(s["judge"]))
+    with pytest.raises(json.JSONDecodeError, match="Extra data"):
+        await judge(Raw(json.dumps(grades) + "\n\nCommentary"), s, [])
 
 
 def test_missing_brain(monkeypatch):
